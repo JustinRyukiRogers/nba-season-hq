@@ -445,8 +445,7 @@ def test_late_return():
     assert not model.late_return("LAC", 55.0, "draft board", 3, games, [start + timedelta(days=4)] + days[1:], cal), "on time"
     assert not model.late_return("LAC", 50.0, "last season", 3, games, days, cal), "the flat guess is no netted absence"
     assert not model.late_return("LAC", 55.0, "draft board", 3, games, None, cal), "no dates, no call"
-    from draftkit import calibrate
-    fit = calibrate.load()
+    fit = json.loads((ROOT / "data" / "priors.json").read_text())["calibration"]   # as build.py reads it (CI has no data/calibration.json)
     assert model.durability(fit, 55.0, [], after_layoff=True) > model.durability(fit, 55.0, []) + 0.2, \
         "back from the layoff, he is counted at the 72-game floor"
 
