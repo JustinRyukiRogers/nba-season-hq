@@ -863,10 +863,10 @@ function viewWeek() {
     const s = d.streams && d.streams.list[0];
     out.push(`<div class="card muted">No add is worth making for the rest of this week.</div>`);
   }
-  const spot = [...(W.spot || []).map(id => esc(P(id).name)), ...(W.open ? ['an empty roster spot'] : [])].join(', ');
-  out.push(`<p class="small muted"><b>Streaming spot${spot ? ': ' + spot : ''}.</b> Your lowest-valued healthy player's roster spot goes to a new
-    free agent when one adds most to the rest of the week's lineups (a move that loses points this week waits). Streams never drop a player you keep; season-long adds are a separate list.
-    Replayed over the next 8 weeks with this roster (Nov 1), that beat holding by about 28 points a week, or 8 if other teams take the best 30 free agents and the rest score 10% under projection.
+  const spots = [...(W.spot || []).map(id => esc(P(id).name)), ...(W.open ? ['an empty roster spot'] : [])];
+  out.push(`<p class="small muted"><b>Streaming spots${spots.length ? ': ' + spots.join(', ') : ''}.</b> Your two lowest-valued healthy players' roster spots go to a new
+    free agent when one adds most to the rest of the week's lineups, each add dropping whichever of the two costs the week less (a move that loses points this week waits). Streams never drop a player you keep; season-long adds are a separate list.
+    Replayed on this season's real days (weeks 2-6, every team's roster, Nov 30), two spots beat one by about 16 points a week.
     One add a day; an add counts from the next day whose first game has not tipped off (ESPN locks rosters at the day's first game), so each add
     above has to be made before that day's first tip. Re-planned on every refresh.
     ${W.preseason_add ? 'ESPN may count the days before the opener as one day for the one-add limit, so an add made before the opener can use up opening day\'s.' : ''}</p>`);
@@ -1383,7 +1383,7 @@ function waiverList() {
     if (!st.days.length) return `<div class="empty">No days left in this matchup week.</div>`;
     const list = st.list.filter(r => passes(P(r.id)));
     return `<p class="lead small"><b>This week only.</b> Best pickups for the next day an add counts (${st.days.map(dayShort).join(', ')}), ranked on what he adds to the week's lineups from that day on.
-      A stream only ever replaces your streaming spot${(st.spot || []).length ? ` (${st.spot.map(id => esc(P(id).name)).join(', ')})` : ''}, never a player you keep.
+      A stream only ever replaces one of your streaming spots${(st.spot || []).length ? ` (${st.spot.map(id => esc(P(id).name)).join(', ')}${st.open ? ', or the open roster spot' : ''})` : ''}, whichever costs the week less, never a player you keep.
       Points use a near-term number: his own minutes count as much as the preseason guess after 2 games instead of 4, which picked better for the next week in the minutes backtest.
       <b>Season</b> is how much more (or less) he is worth than the player dropped over the rest of the season: shown, not counted.
       Only free agents you can add right away are listed. ${UPSIDE_NOTE}</p>

@@ -441,8 +441,9 @@ def build(cookies=None, now=None, verbose=True, with_news=True):
         mine = (log["players"].get(str(p["id"])) or {})
         rows = sorted(mine.items(), key=lambda kv: tip.get(int(kv[0]), 0))
         played = [(g[0], g[1]) for _, g in rows]
-        days = [model.et_date(tip[int(gid)]) if int(gid) in tip else None for gid, _ in rows] if p["id"] in notes else None
-        if days and None in days:
+        # game dates: a season note's minutes_limit and the late-return share (model.late_return) read them
+        days = [model.et_date(tip[int(gid)]) if int(gid) in tip else None for gid, _ in rows]
+        if None in days:
             days = None
         model.value_player(p, priors, injuries, notes, calendar, cal_fit, played, days)
         p["proj_mpg"] = ((priors["players"].get(str(p["id"])) or {}).get("mpg")

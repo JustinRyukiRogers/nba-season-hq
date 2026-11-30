@@ -60,6 +60,17 @@ FALLBACK_LAST_GAMES = 30.0   # games of last season's average that count as much
 # players who played last season, checkpoints 10-45 days in): never worse than the flat baseline,
 # error cut by half or more for those averaging 15+. Last season's games instead of 50 did worse.
 FALLBACK_SHARE_GAMES = 10.0
+# A player back from an absence that began before the season: ESPN's preseason games projection has
+# already taken out the games he was expected to miss, so once he is back his remaining games get the
+# after-layoff share (floored at 72, as while he was Out), not the raw projection a second time. Only
+# for a player who missed his team's first LATE_RETURN_GAMES games and was projected under
+# LATE_RETURN_GP. Tested 2026-11-30 on four past seasons (research/late_return_share.py): those players
+# (n 17) played 62% of their team's later games; the raw projection gave 39%, the floor 77% (squared
+# error 0.075 against 0.143; the raw share too low in every season). Players projected 60+, or back
+# from a layoff that began in season, did better on the raw projection, so they keep it. (Ingram, Nov
+# 29: counted for 49% of his remaining games and valued 95 at 32 a game, so the week plan streamed him.)
+LATE_RETURN_GAMES = 10
+LATE_RETURN_GP = 60.0
 DTD_PLAY = 0.6               # chance a day-to-day player plays his next game
 # A game the NBA's official injury report tags (it keeps apart what ESPN calls day-to-day): how often
 # a tagged player played, two seasons of the 1 PM and 5 PM ET reports (research/injury_tags.py,
@@ -184,6 +195,20 @@ def durability(cal, espn_gp, flags, after_layoff=False):
     f = {k: (k in flags) for k in CAL_FLAGS}
     healthy = max(72.0, espn_gp) if after_layoff else espn_gp
     return max(0.15, min(0.92, calibrate.apply_games(cal, healthy, f) / 82.0))
+
+
+def late_return(team, espn_gp, source, gp, games_played, game_days, calendar):
+    """Whether a player's season began after his team's first LATE_RETURN_GAMES games, with a preseason
+    games projection under LATE_RETURN_GP (see the constants). Needs his whole game log with dates: a
+    log missing early games (fewer games logged than he has played) could look like a late start. The
+    flat games guess for players with no projection is not a netted absence, so it never counts."""
+    if source not in ("draft board", "ESPN projection") or espn_gp >= LATE_RETURN_GP or not gp or not game_days:
+        return False
+    if None in game_days or len(game_days) != len(games_played or []) or len(game_days) < gp:
+        return False
+    first = min(game_days)
+    missed = sum(1 for g in calendar.by_team.get(team, []) if calendar.start <= g["date"] < first)
+    return missed >= LATE_RETURN_GAMES
 
 
 def comeback(out_days):
@@ -353,7 +378,7 @@ def best_lineup(cands, slots):
 def value_player(p, priors, injuries, notes, calendar, cal_fit, games_played=None, game_days=None):
     """Fill p["ros"] (and p["odds"], used for lineups) for one normalized player. games_played:
     [(fantasy points, minutes)] of his games this season, oldest first (the game log); game_days: the
-    date of each (needed only for a season note's minutes_limit)."""
+    date of each (for a season note's minutes_limit and the late-return share, late_return)."""
     prior = priors["players"].get(str(p["id"]))
     note = notes.get(p["id"]) or {}
     lim = note.get("minutes_limit")
@@ -404,7 +429,8 @@ def value_player(p, priors, injuries, notes, calendar, cal_fit, games_played=Non
     games = calendar.remaining(p["team"]) if p["team"] in calendar.by_team else []
     out, back, over = absence(p, injuries.get(p["id"]), note, calendar.today, calendar.end)
     out_days = (back - calendar.today).days if out and back else None
-    base_share = durability(cal_fit, espn_gp, flags)
+    base_share = durability(cal_fit, espn_gp, flags,
+                            after_layoff=late_return(p["team"], espn_gp, source, gp, games_played, game_days, calendar))
     if source == "last season" and gp:
         team_gp = len(calendar.played(p["team"])) if p["team"] in calendar.by_team else 0
         if team_gp:

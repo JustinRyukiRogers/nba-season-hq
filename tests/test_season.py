@@ -402,6 +402,56 @@ def test_lineup_day():
 
 
 def test_week_plan_and_move_days():
+    spots, advice.STREAM_SPOTS = advice.STREAM_SPOTS, 1     # the one-spot mechanics (two: test_two_streaming_spots)
+    try:
+        _week_plan_and_move_days()
+    finally:
+        advice.STREAM_SPOTS = spots
+
+
+def test_two_streaming_spots():
+    start = date(2026, 11, 2)
+    cal = FakeCal(start, 4, {"BOS": [0, 1, 2, 3], "LAL": [1, 3], "MIA": [0], "NYK": [1, 2, 3]}, now=10_000 + 60)   # day 0 has tipped
+    players = {3: player(3, team="BOS", value=900.0, fppg=40.0), 1: player(1, team="LAL", value=40.0, fppg=20.0),
+               2: player(2, team="MIA", value=60.0, fppg=25.0),
+               9: player(9, team="NYK", owner=0, fa="FREEAGENT", value=45.0, fppg=30.0)}
+    for p in players.values():
+        p["odds"] = {str(g["date"]): 1.0 for g in cal.by_team[p["team"]]}
+    lg = league_with([(1, "UT"), (2, "UT"), (3, "UT")])
+    lg["starting"], lg["acq"], lg["slots"] = ["UT", "UT", "UT"], {"per_day": True}, {}
+    lg["teams"]["3"]["adds"] = {}
+    assert advice.STREAM_SPOTS == 2 and advice.stream_spots(players, [1, 2, 3]) == {1, 2}, "the two lowest-valued"
+    moves = advice.week_plan(lg, players, 3, cal, [])["moves"]
+    assert [(m["id"], m["drop"], m["gain"]) for m in moves] == [(9, 2, 90.0)], \
+        "2 has no games left this week and 1 still has two, so the stream drops 2: %s" % moves
+    players[2]["ros"]["value"] = 45.0 + advice.STREAM_MAX_SEASON_LOSS + 1
+    moves = advice.week_plan(lg, players, 3, cal, [])["moves"]
+    assert [(m["id"], m["drop"], m["gain"]) for m in moves] == [(9, 1, 50.0)], \
+        "dropping 2 is now past the season cap, so the stream takes the other spot: %s" % moves
+    players[1]["ros"]["value"] = 45.0 + advice.STREAM_MAX_SEASON_LOSS + 1
+    assert not advice.week_plan(lg, players, 3, cal, [])["moves"], "both spots worth holding: no stream"
+    assert advice.weakest(players, [{"id": 1}, {"id": 2}, {"id": 3}], exclude=advice.stream_spots(players, [1, 2, 3], n=advice.UPGRADE_SPOTS)) \
+        in (1, 2), "season-long adds still measure against the player above the lowest spot"
+
+
+def test_late_return():
+    start = date(2026, 10, 20)
+    cal = types.SimpleNamespace(start=start, by_team={"LAC": [{"date": start + timedelta(days=2 * i)} for i in range(40)]})
+    days = [date(2026, 11, 23), date(2026, 11, 25), date(2026, 11, 27)]      # 17 team games in, as Ingram
+    games = [(26.0, 22.0), (27.0, 18.0), (32.0, 28.0)]
+    assert model.late_return("LAC", 55.0, "draft board", 3, games, days, cal)
+    assert not model.late_return("LAC", 62.0, "draft board", 3, games, days, cal), "projected 60+: keeps the raw share"
+    assert not model.late_return("LAC", 55.0, "draft board", 5, games, days, cal), "a log missing his early games"
+    assert not model.late_return("LAC", 55.0, "draft board", 3, games, [start + timedelta(days=4)] + days[1:], cal), "on time"
+    assert not model.late_return("LAC", 50.0, "last season", 3, games, days, cal), "the flat guess is no netted absence"
+    assert not model.late_return("LAC", 55.0, "draft board", 3, games, None, cal), "no dates, no call"
+    from draftkit import calibrate
+    fit = calibrate.load()
+    assert model.durability(fit, 55.0, [], after_layoff=True) > model.durability(fit, 55.0, []) + 0.2, \
+        "back from the layoff, he is counted at the 72-game floor"
+
+
+def _week_plan_and_move_days():
     start = date(2026, 11, 2)
     cal = FakeCal(start, 4, {"BOS": [0, 1, 2, 3], "LAL": [1, 3], "MIA": [0, 2], "NYK": [1]}, now=10_000 + 60)   # day 0 has tipped
     players = {1: player(1, team="LAL", value=50.0, fppg=20.0), 2: player(2, team="MIA", value=300.0, fppg=40.0),

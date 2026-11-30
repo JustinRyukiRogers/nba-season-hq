@@ -39,7 +39,18 @@ PLAN_MIN_NET = 10.0       # points, net of rest-of-season value given up, before
 # Streams: points over the rest of the week only (on the near-term number, model.NEAR_PRIOR_GAMES),
 # and only out of the streaming spot, never a kept player (STREAM_DROPS 0). Season value is shown, not
 # counted. Season-long adds: rest-of-season value only, and they must clear KEEPER_MIN_GAIN.
-STREAM_SPOTS = 1
+# Changed 2026-11-30 at the user's request: two streaming spots. A stream may drop either of your two
+# lowest-valued healthy players, whichever costs the rest of the week's lineups less, so it no longer
+# has to cut the last streamer while he still has games (the Nov 29 review: the players our adds
+# replaced would still have started 14.9 points over each add's stay, the top three teams' 8-11).
+# Replayed on this season's real days with this pick, weeks 2-6, every team's roster
+# (research/season_review/spots_replay.py): +17.9 points a team-week over one spot (se 4.0, better in
+# 30 of 60 team-weeks, worse in 11, ahead in every week); +16.0 (se 3.3) with each day's injury report
+# known; no more cuts of players who went on to produce. A third spot added about 10 more (se 3), none
+# for us; not taken. STREAM_MAX_SEASON_LOSS still keeps a stream off a player worth holding. Season-long adds are still measured against the
+# player above your lowest spot (UPGRADE_SPOTS): the replay tested streams only.
+STREAM_SPOTS = 2
+UPGRADE_SPOTS = 1
 STREAM_DEFER = True       # no add that loses points over the rest of the week, however much season it adds
 STREAM_MIN_GAIN = 5.0     # points before a streaming-spot add is worth the move
 SPOT_VALUE_SHARE = 0.0    # share of the rest-of-season value change that counts when the spot turns over
@@ -313,12 +324,13 @@ def free_agents(players, instant_only=False, mine=False):
 
 
 def upgrades(league, players, me, top=12):
-    """Free agents worth more over the rest of the season than your weakest player outside the
-    streaming spot (the spot turns over to a new free agent most days, so a season-long pickup
-    has to beat a player you would otherwise keep)."""
+    """Free agents worth more over the rest of the season than your weakest player outside your
+    lowest streaming spot (the spot turns over to a new free agent most days, so a season-long pickup
+    has to beat a player you would otherwise keep). UPGRADE_SPOTS keeps this at one spot since the
+    second streaming spot came in (2026-11-30): that change was tested on streams only."""
     active = roster(league, me, include_ir=False)
     ids = [e["id"] for e in active if e["id"] in players]
-    drop = weakest(players, active, exclude=stream_spots(players, ids, open_room(league, ids)))
+    drop = weakest(players, active, exclude=stream_spots(players, ids, open_room(league, ids), n=UPGRADE_SPOTS))
     if drop is None:
         return {"drop": None, "list": []}
     floor = players[drop]["ros"]["value"]
@@ -390,12 +402,14 @@ def open_room(league, ids):
     return max(0, len(league["starting"]) + (league.get("slots") or {}).get("BE", 0) - len(ids))
 
 
-def stream_spots(players, ids, room=0):
-    """The players holding your streaming spots: the lowest-valued droppable ones not tagged Out (an
-    Out player belongs in IR). An empty roster spot is a streaming spot already, so `room` of them
-    leave fewer players to name. Once a streamer holds the spot he is the lowest, so it stays put."""
+def stream_spots(players, ids, room=0, n=None):
+    """The players holding your streaming spots (n of them, STREAM_SPOTS by default): the
+    lowest-valued droppable ones not tagged Out (an Out player belongs in IR). An empty roster spot
+    is a streaming spot already, so `room` of them leave fewer players to name. Once a streamer holds
+    a spot he is among the lowest, so it stays put."""
+    n = STREAM_SPOTS if n is None else n
     pool = [pid for pid in ids if players[pid].get("droppable", True) and not players[pid]["ros"]["out"]]
-    return set(sorted(pool, key=lambda pid: players[pid]["ros"]["value"])[:max(0, STREAM_SPOTS - room)])
+    return set(sorted(pool, key=lambda pid: players[pid]["ros"]["value"])[:max(0, n - room)])
 
 
 def add_options(ids, days, pool, players, starting, calendar, free=(), open_spots=0):
@@ -431,7 +445,9 @@ def add_options(ids, days, pool, players, starting, calendar, free=(), open_spot
                    "starts": round(by.get(c["id"], [0.0])[0], 1)}
             row["ok"] = row["net"] >= (STREAM_MIN_GAIN if row["spot"] else PLAN_MIN_NET) and not (STREAM_DEFER and gain < 0) \
                 and not (spot and x is not None and row["season"] < -STREAM_MAX_SEASON_LOSS)
-            if c["id"] not in best or row["net"] > best[c["id"]]["net"]:
+            # a drop the plan may make beats one it may not, whatever the points: with two streaming spots
+            # the cheaper drop can be past the season cap while the other is fine (2026-11-30)
+            if c["id"] not in best or (row["ok"], row["net"]) > (best[c["id"]]["ok"], best[c["id"]]["net"]):
                 best[c["id"]] = row
     return base, sorted(best.values(), key=lambda r: -r["net"])
 
@@ -1461,7 +1477,7 @@ def plan_action(league, players, plan, calendar):
     if m["drop"] is None:
         detail += " It fills an open roster spot, so nothing is dropped."
     elif m["spot"]:
-        detail += " %s holds your streaming spot." % name(players, m["drop"])
+        detail += " %s holds %s." % (name(players, m["drop"]), "one of your streaming spots" if STREAM_SPOTS > 1 else "your streaming spot")
     if m["ros_cost"] >= 1:
         detail += " Costs %.0f of rest-of-season value." % m["ros_cost"]
     elif m["ros_cost"] <= -1:
@@ -1555,8 +1571,9 @@ def stash_action(league, players, me, stash_list, waivers, calendar):
     if stash_list.get("open"):
         detail += " You have an open roster spot, so the add needs no drop."
     elif stash_list.get("drop_is_spot"):
-        detail += (" ESPN needs a free roster spot for the add, so %s goes; he holds your streaming spot, which is "
-                   "free again once the stash is in IR, so it costs a day of streaming." % dname)
+        detail += (" ESPN needs a free roster spot for the add, so %s goes; he holds %s, which is "
+                   "free again once the stash is in IR, so it costs a day of streaming." % (
+                       dname, "one of your streaming spots" if STREAM_SPOTS > 1 else "your streaming spot"))
     elif drop:
         detail += " ESPN needs a free roster spot for the add, so %s goes: a gain of about +%.0f after losing him." % (dname, net)
 
