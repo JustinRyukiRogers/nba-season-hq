@@ -51,6 +51,16 @@ MINUTES_BUMP_PRIOR_GAMES = 2.0
 # (research/minutes_backtest.py, 2026-10-25) km 2 picked better for the next week (97.9 points a week
 # per waiver pick against 96.6) but was worse for the rest of the season, so values keep km 4.
 NEAR_PRIOR_GAMES = 2.0
+# Streams also lean on his last week's points a game (the user, 2026-12-01: "the weighting on the
+# last 7-15 days for a streamer should be weighed higher than the season average"). The stream
+# number's minutes already come mostly from his last games (above); points a minute are the season's.
+# research/recent_form.py (four past seasons, each held out in turn): 10% on his points a game over
+# the last 7 days cut next week's error for waiver-level players in all four (-0.017 to -0.034 points
+# a game) and picked +1.3 points a week per pick (-0.0 to +3.6 by season). 25-50% made both worse (a
+# week of shooting is mostly noise), as did points a minute pulled hard to the last 7-21 days, or a
+# recency-weighted points-a-game average in place of the minutes model. Values keep the season view.
+RECENT_FORM_DAYS = 7
+RECENT_FORM_WEIGHT = 0.1
 FALLBACK_PRIOR_GAMES = 6.0   # players the board never valued: their own games take over quickly
 DEEP_BENCH = 12.0            # their per-game prior when ESPN does not project them
 FALLBACK_LAST_GAMES = 30.0   # games of last season's average that count as much as DEEP_BENCH
@@ -375,6 +385,15 @@ def best_lineup(cands, slots):
     return owner, total
 
 
+def lean_recent(near, games_played, game_days, today):
+    """The stream number moved RECENT_FORM_WEIGHT toward his points a game over the last
+    RECENT_FORM_DAYS days (games he played); unchanged with no such game or no dates."""
+    if not game_days or len(game_days) != len(games_played or []):
+        return near
+    form = [f for (f, m), d in zip(games_played, game_days) if m > 0 and d and (today - d).days <= RECENT_FORM_DAYS]
+    return near + RECENT_FORM_WEIGHT * (sum(form) / len(form) - near) if form else near
+
+
 def value_player(p, priors, injuries, notes, calendar, cal_fit, games_played=None, game_days=None):
     """Fill p["ros"] (and p["odds"], used for lineups) for one normalized player. games_played:
     [(fantasy points, minutes)] of his games this season, oldest first (the game log); game_days: the
@@ -414,6 +433,7 @@ def value_player(p, priors, injuries, notes, calendar, cal_fit, games_played=Non
         near = near_mins * rate
     else:
         near_mins = mins
+    near = lean_recent(near, games_played, game_days, calendar.today)
     fppg += note.get("fppg_delta") or 0.0
     near += note.get("fppg_delta") or 0.0
     free = [g for g, c in zip(games_played or [], capped or [False] * len(games_played or [])) if not c]
@@ -483,7 +503,7 @@ def value_player(p, priors, injuries, notes, calendar, cal_fit, games_played=Non
     if limit:
         p["ros"]["limit"] = limit        # {day: share of his points a game}, see game_pts
     p["ros"]["upside"] = round(upside(p["ros"]), 2)
-    p["ros"]["near"] = round(near, 2)          # streams: see NEAR_PRIOR_GAMES
+    p["ros"]["near"] = round(near, 2)          # streams: see NEAR_PRIOR_GAMES, RECENT_FORM_WEIGHT
     p["ros"]["near_up"] = round(upside(dict(p["ros"], fppg=near, role=role_at(near, near_mins))), 2)
     return p
 

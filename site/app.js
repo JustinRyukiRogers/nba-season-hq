@@ -879,7 +879,7 @@ function viewWeek() {
       }
       out.push(`<div class="card act ${m === W.moves[0] && m.by && m.by - Date.now() / 1000 <= 86400 ? 'now' : 'soon'}">
         <div class="t">${esc(dayLabel(m.day))} · ${esc(addWindow(m))}: add ${esc(p.name)}, ${m.drop ? 'drop ' + esc(P(m.drop).name) : 'into the open spot'}</div>
-        <div class="d">${signed(m.gain)} points over the rest of the week's lineups${m.ros_cost >= 1 ? `, less ${n0(m.ros_cost)} of rest-of-season value given up` : ''}${m.spot ? ' · streaming spot' : ''}${m.drop && Math.abs(m.season || 0) >= 1 ? ` · season ${signed(m.season)} vs ${esc(P(m.drop).name)} (not counted)` : ''}.</div>
+        <div class="d">${signed(m.gain)} points ${m.until && m.until < W.days[W.days.length - 1] ? `while he holds the spot, through ${esc(dayLabel(m.until))}` : "over the rest of the week's lineups"}${m.ros_cost >= 1 ? `, less ${n0(m.ros_cost)} of rest-of-season value given up` : ''}${m.spot ? ' · streaming spot' : ''}${m.drop && Math.abs(m.season || 0) >= 1 ? ` · season ${signed(m.season)} vs ${esc(P(m.drop).name)} (not counted)` : ''}.</div>
         ${m.when ? `<div class="why"><b>When:</b> ${esc(m.when.why)}</div>` : ''}
         <div class="who">${pill(m.id, 'add')}${m.drop ? pill(m.drop, 'drop') : ''}</div></div>`);
     }
@@ -894,8 +894,9 @@ function viewWeek() {
     Adds are a weekly pool: one for each day of the matchup week (7 in a 7-day week), to use on any days, several on one day if you like.
     An add counts from the next day whose first game has not tipped off (ESPN locks rosters at the day's first game), so each add above has
     to be made before that day's first tip, and it comes out of the pool of the week it counts in (one made after Sunday's first tip uses
-    next week's). The plan makes one a day, and a second the same day only with an add to spare after keeping one for each later day (for
-    that day's injury news). Each add says when:
+    next week's). The plan is searched over the whole week: each day a streaming spot is kept or handed to one of that day's best free
+    agents, so a one-game pickup can make way for the next day's, and a player back from IR is timed and given whichever spot costs the
+    week least. Every add has to gain 5 points or more, and the plan stays within the week's adds. Each add says when:
     right after the previous day's first tip (it then counts from its day, and the player dropped keeps that night's game), or, when a starter on
     that day's teams is in doubt and a free agent behind him could top the pick, in the hour before the day's first tip, once the calls are in.
     A pick who beats the next option by 5+ points, or is their best stream too, goes early anyway. Only the next add (counting from today or

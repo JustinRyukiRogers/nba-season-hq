@@ -51,6 +51,11 @@ decision rides on it.
    A pick who clearly beats the field (5+ points over the next option), or is the opponent's best stream
    too, goes early anyway; so does one with nothing to wait on.
 
+   Label every add you suggest, not only the next, as one of the two in plain words, with its clock
+   time and reason: "night before: right after <day before>'s first tip-off" or "day of: right before
+   <its day>'s first tip-off" (the user, 2026-12-01). Later adds are provisional: take the call from
+   advice.add_timing as of now, say it is provisional, and set it for real in the day-before recap.
+
    Start from recap.py's "Next add" section: the HQ's call and both windows' times. Then check each
    starter it lists as in doubt against fresher news (WebSearch: shootaround, the injury report, beat
    writers). Those marked LATE tip too long after the lock for a game-day call, but a ruling the day

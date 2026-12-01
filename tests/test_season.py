@@ -518,6 +518,17 @@ def _et(day, h, mi=0):
     return int(datetime(day.year, day.month, day.day, h, mi, tzinfo=model.ET).timestamp())
 
 
+def test_recent_form_lean():
+    """Streams lean 10% toward his last week's points a game (research/recent_form.py, 2026-12-01)."""
+    today = date(2026, 12, 1)
+    games = [(10.0, 20.0), (40.0, 30.0), (50.0, 32.0), (0.0, 0.0)]
+    days = [today - timedelta(days=20), today - timedelta(days=6), today - timedelta(days=2), today - timedelta(days=1)]
+    assert abs(model.lean_recent(30.0, games, days, today) - (30.0 + 0.1 * (45.0 - 30.0))) < 1e-9, \
+        "the last 7 days' games he played (40 and 50; the night he sat is left out)"
+    assert model.lean_recent(30.0, games, None, today) == 30.0, "no dates, no lean"
+    assert model.lean_recent(30.0, games[:1], days[:1], today) == 30.0, "no game in the last week"
+
+
 def test_weekly_add_pool():
     """ESPN's add limit is a weekly pool (found 2026-12-01 over the league's whole season): 1 per day of
     the matchup week, usable on any day, several the same day, each charged to the week it counts in
@@ -546,8 +557,8 @@ def test_weekly_add_pool():
 
 
 def test_second_add_same_day():
-    """Both streaming spots can turn over the same day, but only with an add to spare after keeping one
-    for each later day an add counts (for its injury news)."""
+    """Both streaming spots can turn over the same day. The greedy plan does it only with an add to
+    spare after keeping one for each later day; the whole-week search whenever the week scores better."""
     start = date(2026, 11, 2)
     cal = FakeCal(start, 4, {"BOS": [0, 1, 2, 3], "LAL": [0], "NYK": [1, 2, 3], "MIA": [1, 2, 3]}, now=10_000 + 60)
     players = {3: player(3, team="BOS", value=900.0, fppg=40.0), 1: player(1, team="LAL", value=40.0, fppg=20.0),
@@ -560,16 +571,65 @@ def test_second_add_same_day():
     lg["starting"], lg["acq"], lg["slots"] = ["UT", "UT", "UT"], {"limit": 1.0, "per_day": True}, {}
     day = lambda i: str(start + timedelta(days=i))
     lg["teams"]["3"]["adds"] = {"1": 1}          # 3 left for 3 days
-    plan = advice.week_plan(lg, players, 3, cal)
+    plan = advice.greedy_plan(lg, players, 3, cal)
     assert [(m["id"], m["drop"], m["day"]) for m in plan["moves"]] == [(9, 1, day(1)), (8, 2, day(2))], \
-        "no add to spare: one a day: %s" % plan["moves"]
+        "greedy, no add to spare: one a day: %s" % plan["moves"]
     assert plan["adds"] == {"left": 3, "cap": 4, "used": 1, "next_week": False}, plan["adds"]
-    lg["teams"]["3"]["adds"] = {}                # 4 left for 3 days: one to spare
-    plan = advice.week_plan(lg, players, 3, cal)
+    both = advice.week_plan(lg, players, 3, cal)
+    assert both["planner"] == "chain" and [(m["id"], m["drop"], m["day"]) for m in both["moves"]] == [(9, 1, day(1)), (8, 2, day(1))], \
+        "the whole week scores better with both spots turned over on the first day: %s" % both["moves"]
+    assert both["points"] > plan["points"]
+    act = advice.plan_action(lg, players, both, cal)
+    assert "3 adds left this week" in act["why"] and "2 adds that day" in act["why"], act["why"]
+    lg["teams"]["3"]["adds"] = {}                # 4 left for 3 days: the greedy has one to spare
+    plan = advice.greedy_plan(lg, players, 3, cal)
     assert [(m["id"], m["drop"], m["day"]) for m in plan["moves"]] == [(9, 1, day(1)), (8, 2, day(1))], \
-        "one to spare: both spots turn over on the first day, neither add dropping the other: %s" % plan["moves"]
+        "greedy, one to spare: both spots on the first day, neither add dropping the other: %s" % plan["moves"]
+
+
+def test_chain_of_one_game_streams():
+    """The greedy plan judges an add as if he is kept to the week's end, so it will not cut a streamer
+    with a game left for a one-game pickup; the whole-week search sees the next day's pickup taking the
+    spot back (2026-12-01: Marshall's Friday game kept, Thursday to Sunday left empty)."""
+    start = date(2026, 11, 2)
+    cal = FakeCal(start, 4, {"BOS": [0, 1, 2, 3], "LAL": [0, 3], "NYK": [1], "MIA": [2], "CHI": [3]}, now=10_000 + 60)
+    players = {3: player(3, team="BOS", value=900.0, fppg=40.0), 4: player(4, team="BOS", value=800.0, fppg=35.0),
+               1: player(1, team="LAL", value=10.0, fppg=22.0),
+               7: player(7, team="NYK", owner=0, fa="FREEAGENT", value=10.0, fppg=25.0),
+               8: player(8, team="MIA", owner=0, fa="FREEAGENT", value=10.0, fppg=25.0),
+               9: player(9, team="CHI", owner=0, fa="FREEAGENT", value=10.0, fppg=25.0)}
+    for p in players.values():
+        p["odds"] = {str(g["date"]): 1.0 for g in cal.by_team[p["team"]]}
+    lg = league_with([(3, "UT"), (4, "UT"), (1, "UT")])
+    lg["starting"], lg["acq"], lg["slots"] = ["UT", "UT", "UT"], {"limit": 1.0, "per_day": True}, {}
+    lg["teams"]["3"]["adds"] = {}
+    day = lambda i: str(start + timedelta(days=i))
+    assert not advice.greedy_plan(lg, players, 3, cal)["moves"], "each pickup alone loses P1's last game: no add"
+    plan = advice.week_plan(lg, players, 3, cal)
+    assert plan["planner"] == "chain", plan.get("scores")
+    assert [(m["id"], m["drop"], m["day"], m["until"]) for m in plan["moves"]] == \
+        [(7, 1, day(1), day(1)), (8, 7, day(2), day(2)), (9, 8, day(3), day(3))], plan["moves"]
+    assert plan["points"] == plan["points_now"] + 3 * 25.0 - 22.0, plan["points"]
     act = advice.plan_action(lg, players, plan, cal)
-    assert "4 adds left this week" in act["why"] and "2 adds that day" in act["why"], act["why"]
+    assert "while he holds the spot" in act["detail"], act["detail"]
+
+
+def test_chain_times_an_ir_return():
+    """A player back from IR blocks adds until he is activated; the whole-week search picks the day and
+    the streaming spot he takes by what the week scores, not the lowest-valued player that day."""
+    start = date(2026, 11, 2)
+    cal = FakeCal(start, 4, {"BOS": [0, 1, 2, 3], "LAL": [1, 2, 3], "MIA": [1], "NYK": [3]}, now=10_000 + 60)
+    players = {3: player(3, team="BOS", value=900.0, fppg=40.0), 1: player(1, team="LAL", value=10.0, fppg=20.0),
+               2: player(2, team="MIA", value=20.0, fppg=20.0), 5: player(5, "DAY_TO_DAY", team="NYK", value=500.0, fppg=35.0)}
+    for p in players.values():
+        p["odds"] = {str(g["date"]): 1.0 for g in cal.by_team[p["team"]]}
+    lg = league_with([(3, "UT"), (1, "UT"), (2, "UT"), (5, "IR")])
+    lg["starting"], lg["acq"], lg["slots"] = ["UT", "UT", "UT"], {"limit": 1.0, "per_day": True}, {}
+    lg["teams"]["3"]["adds"] = {}
+    plan = advice.week_plan(lg, players, 3, cal)
+    a = plan["activate"][0]
+    assert a["id"] == 5 and a["drop"] == 2, "P2 has played his last game; P1 (worth less) still plays every day: %s" % a
+    assert plan["points"] == plan["points_now"] + 35.0, plan["points"]
 
 
 def test_add_timing():
