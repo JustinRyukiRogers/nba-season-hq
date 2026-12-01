@@ -16,9 +16,9 @@ python3 .claude/skills/last-night/recap.py [YYYY-MM-DD]   # default: yesterday (
 (started, bench or IR), each with FP vs the HQ's expected number, minutes vs his last 5, shooting
 points vs what his attempts were worth (luck), other stats vs his rate, and the team margin/blowout
 flag. Then free agents who stood out, fresh news, injury status, rest-of-week points by day, the plan's
-lineups (empty slots, doubtful starters), HQ to-dos, planned moves, the next add's window (the HQ's
-call, both windows' times, and every starter in doubt that day with the free agents behind him), and
-live analyst takes.
+lineups (empty slots, doubtful starters), HQ to-dos, planned moves, both sides' adds used and left in
+the week's pool, the next add's window (the HQ's call, both windows' times, and every starter in doubt
+that day with the free agents behind him), and live analyst takes.
 
 Look up anything the numbers raise: a teammate who returned or sat (game log of that teammate), an
 overtime game (minutes inflated), a role change. Use WebSearch for news fresher than the refresh when a
@@ -56,7 +56,13 @@ decision rides on it.
    writers). Those marked LATE tip too long after the lock for a game-day call, but a ruling the day
    before still counts. Then give the add as a move with its urgency, the window's times and why.
 
-   An add made after a day's first tip uses up the next day's add, so make one add a night.
+   Adds are a weekly pool, not one a day: 7 a matchup week (1 per day of the week), usable on any day,
+   several on one day. Each comes out of the week it counts in, so one made after Sunday's first tip uses
+   next week's (found 2026-12-01 over the league's whole season). recap.py prints both sides' adds used
+   and left. Say how many are left after the move, and when a second add the same day pays (the plan
+   makes one only with an add to spare after keeping one for each later day). The windows are about
+   injury news, not the limit: an early add the next day's news makes wrong can be fixed with another
+   add, at the cost of one of the week's.
 
 Be candid about the user's own players. Keep it tight: tables for player lines, short paragraphs for
 reasons.

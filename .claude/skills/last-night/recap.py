@@ -142,6 +142,12 @@ at = lambda ts: dt.datetime.fromtimestamp(ts, ET).strftime("%a %-I:%M %p ET")
 whose = lambda p: "yours" if p.get("owner") == me else "theirs" if p.get("owner") == m["them"]["team"] else "FA" if not p.get("owner") else "league"
 st = d.get("streams") or {}
 print("\n== Next add: when to make it (decide it here, for this add only) ==")
+pool = (d["plan"].get("adds") or {})
+hh = m.get("h2h") or {}
+if pool.get("left") is not None:
+    print(f"  adds ({'next' if pool.get('next_week') else 'this'} week's pool of {pool['cap']}, any day, several a day): "
+          f"you {pool['used']} used, {pool['left']} left"
+          + (f"; them {hh['adds']['them']} used, {hh['left']['them']} left" if (hh.get("left") or {}).get("them") is not None else ""))
 if not st.get("days"):
     print("  no add counts this week")
 else:

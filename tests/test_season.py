@@ -419,18 +419,18 @@ def test_two_streaming_spots():
     for p in players.values():
         p["odds"] = {str(g["date"]): 1.0 for g in cal.by_team[p["team"]]}
     lg = league_with([(1, "UT"), (2, "UT"), (3, "UT")])
-    lg["starting"], lg["acq"], lg["slots"] = ["UT", "UT", "UT"], {"per_day": True}, {}
+    lg["starting"], lg["acq"], lg["slots"] = ["UT", "UT", "UT"], {"limit": 1.0, "per_day": True}, {}
     lg["teams"]["3"]["adds"] = {}
     assert advice.STREAM_SPOTS == 2 and advice.stream_spots(players, [1, 2, 3]) == {1, 2}, "the two lowest-valued"
-    moves = advice.week_plan(lg, players, 3, cal, [])["moves"]
+    moves = advice.week_plan(lg, players, 3, cal)["moves"]
     assert [(m["id"], m["drop"], m["gain"]) for m in moves] == [(9, 2, 90.0)], \
         "2 has no games left this week and 1 still has two, so the stream drops 2: %s" % moves
     players[2]["ros"]["value"] = 45.0 + advice.STREAM_MAX_SEASON_LOSS + 1
-    moves = advice.week_plan(lg, players, 3, cal, [])["moves"]
+    moves = advice.week_plan(lg, players, 3, cal)["moves"]
     assert [(m["id"], m["drop"], m["gain"]) for m in moves] == [(9, 1, 50.0)], \
         "dropping 2 is now past the season cap, so the stream takes the other spot: %s" % moves
     players[1]["ros"]["value"] = 45.0 + advice.STREAM_MAX_SEASON_LOSS + 1
-    assert not advice.week_plan(lg, players, 3, cal, [])["moves"], "both spots worth holding: no stream"
+    assert not advice.week_plan(lg, players, 3, cal)["moves"], "both spots worth holding: no stream"
     assert advice.weakest(players, [{"id": 1}, {"id": 2}, {"id": 3}], exclude=advice.stream_spots(players, [1, 2, 3], n=advice.UPGRADE_SPOTS)) \
         in (1, 2), "season-long adds still measure against the player above the lowest spot"
 
@@ -459,17 +459,17 @@ def _week_plan_and_move_days():
     for p in players.values():
         p["odds"] = {str(g["date"]): 1.0 for g in cal.by_team[p["team"]]}
     lg = league_with([(1, "UT"), (2, "UT")])
-    lg["starting"], lg["acq"] = ["UT", "UT"], {"per_day": True}
-    lg["teams"]["3"]["adds"] = {}
-    assert advice.move_days(lg, cal, 3, []) == [start + timedelta(days=i) for i in (1, 2, 3)], "today's first game has tipped"
-    plan = advice.week_plan(lg, players, 3, cal, [])
+    lg["starting"], lg["acq"] = ["UT", "UT"], {"limit": 1.0, "per_day": True}
+    lg["teams"]["3"]["adds"] = {"1": 1}          # 3 of the week's 4 left for its 3 days: one a day
+    assert advice.move_days(lg, cal, 3) == [start + timedelta(days=i) for i in (1, 2, 3)], "today's first game has tipped"
+    plan = advice.week_plan(lg, players, 3, cal)
     m = plan["moves"][0]
     assert (m["id"], m["drop"], m["day"]) == (9, 1, str(start + timedelta(days=1))), m
     assert m["spot"] and m["ros_cost"] == 0.0 and m["net"] == 50.0 and m["season"] == -5.0, \
         "a stream is judged on the week alone; the season change is shown, not counted: %s" % m
     assert m["when"] and not m["when"]["wait"], "tomorrow's add has its window, early with nobody in doubt: %s" % m
     players[2]["ros"]["value"] = 30.0     # now 2 holds the streaming spot: the stream drops him, never 1
-    moved = advice.week_plan(lg, players, 3, cal, [])["moves"]
+    moved = advice.week_plan(lg, players, 3, cal)["moves"]
     assert all(x["drop"] == 2 for x in moved), "a stream only ever replaces the streaming spot: %s" % moved
     players[2]["ros"]["value"] = 300.0
     # two adds: the first is worth more than the kept player, so the second stream drops that player instead
@@ -478,7 +478,7 @@ def _week_plan_and_move_days():
     players[9]["ros"]["value"], players[1]["ros"]["value"] = 100.0, 50.0
     players[7] = player(7, team="BOS", owner=0, fa="FREEAGENT", value=10.0, fppg=35.0)
     players[7]["odds"] = {str(g["date"]): 1.0 for g in cal.by_team["BOS"]}
-    two = advice.week_plan(lg, players, 3, cal, [])["moves"]
+    two = advice.week_plan(lg, players, 3, cal)["moves"]
     assert len(two) < 2 or two[1]["drop"] != two[0]["id"] or players[two[0]["id"]]["ros"]["value"] <= 50.0, \
         "an add worth more than a kept player does not inherit the streaming spot: %s" % two
     del players[7], players[8]
@@ -486,7 +486,7 @@ def _week_plan_and_move_days():
     assert m["gain"] == 3 * 30.0 - 2 * 20.0, "judged on the rest of the week from the day it counts: %s" % m
     players[8] = dict(player(8, team="NYK", owner=0, fa="FREEAGENT", value=200.0, fppg=25.0), odds={str(start + timedelta(days=1)): 1.0})
     players[9]["owner"] = 5
-    later = advice.week_plan(lg, players, 3, cal, [])
+    later = advice.week_plan(lg, players, 3, cal)
     assert not later["moves"], "worth more for the season, but he plays once and the drop plays twice: it waits: %s" % later["moves"]
     players[9]["owner"] = 0
     del players[8]
@@ -494,17 +494,22 @@ def _week_plan_and_move_days():
     assert {r[1] for r in day1["slots"]} == {9, None} and day1["idle"] == [2], day1
     assert plan["points"] == plan["points_now"] + 3 * 30.0 - 2 * 20.0
     lg["slots"] = {"BE": 1}
-    open_plan = advice.week_plan(lg, players, 3, cal, [])
+    open_plan = advice.week_plan(lg, players, 3, cal)
     assert open_plan["moves"][0]["drop"] is None and open_plan["open"] == 1, \
         "an empty roster spot is the streaming spot: fill it before dropping anyone"
     lg["slots"] = {}
-    plan = advice.week_plan(lg, players, 3, cal, [], stash={"id": 7, "drop": 1})
+    plan = advice.week_plan(lg, players, 3, cal, stash={"id": 7, "drop": 1})
     first, second = plan["moves"][:2]
     assert first["kind"] == "stash" and first["day"] == str(start + timedelta(days=1)), "the stash takes the first add"
     assert (second["id"], second["drop"], second["day"]) == (9, None, str(start + timedelta(days=2))), \
         "streaming starts the next day, in the spot the stash freed: %s" % second
     assert "when" not in second, "an add two days out gets its window the day before, once that day's news is in"
     assert all(7 not in {r[1] for r in day["slots"]} for day in plan["lineups"]), "a stashed player sits in IR"
+    lg["teams"]["3"]["adds"] = {}                # all 4 left: one to spare
+    first, second = advice.week_plan(lg, players, 3, cal, stash={"id": 7, "drop": 1})["moves"][:2]
+    assert (second["id"], second["drop"], second["day"]) == (9, None, first["day"]), \
+        "with an add to spare, the spot the stash frees is streamed the same day: %s" % second
+    lg["teams"]["3"]["adds"] = {"1": 1}
     players[1]["ros"]["out"] = True
     assert advice.stream_spots(players, [1, 2]) == {2}, "an Out player goes to IR, not the streaming spot"
 
@@ -513,28 +518,58 @@ def _et(day, h, mi=0):
     return int(datetime(day.year, day.month, day.day, h, mi, tzinfo=model.ET).timestamp())
 
 
-def test_add_day():
-    """An add made after a day's first tip counts from the next day, and so does ESPN's one-add limit
-    (2026-11-30: adds that Monday at 3:46 PM and 9:46 PM both went through)."""
+def test_weekly_add_pool():
+    """ESPN's add limit is a weekly pool (found 2026-12-01 over the league's whole season): 1 per day of
+    the matchup week, usable on any day, several the same day, each charged to the week it counts in
+    (ESPN's own counter, teams[id].adds by matchup period)."""
     mon = date(2026, 11, 30)
-    tue, wed, thu = (mon + timedelta(days=i) for i in (1, 2, 3))
-    cal = FakeCal(mon, 4, {"BOS": [0, 1, 2, 3]})
+    tue, wed, nxt = mon + timedelta(days=1), mon + timedelta(days=2), mon + timedelta(days=7)
+    cal = FakeCal(mon, 7, {"BOS": list(range(7))})
     for g in cal.by_team["BOS"]:
         g["tip"] = _et(g["date"], 19)
+    cal.weeks = [(mon, mon + timedelta(days=6)), (nxt, nxt + timedelta(days=6))]
     cal.today, cal.now = tue, _et(tue, 9)
-    lg = {"acq": {"per_day": True}}
-    morning, night = ({"team": 3, "adds": [5], "at": _et(mon, h, 46)} for h in (15, 21))
-    assert advice.add_day(morning, cal) == mon and advice.add_day(night, cal) == tue
-    assert advice.move_days(lg, cal, 3, [night, morning])[0] == wed, "Monday night's add used up Tuesday's"
-    assert advice.move_days(lg, cal, 3, [morning])[0] == tue, "an add before Monday's lock leaves Tuesday's"
-    today = {"team": 3, "adds": [6], "at": _et(tue, 9)}
-    assert advice.move_days(lg, cal, 3, [today])[0] == wed, "today's one add is used up"
-    cal.now = _et(tue, 21)                       # after Tuesday's lock: the next add counts from Wednesday...
-    tonight = {"team": 3, "adds": [7], "at": _et(tue, 20, 30)}
-    assert advice.move_days(lg, cal, 3, [night])[0] == wed
-    assert advice.move_days(lg, cal, 3, [night, tonight])[0] == thu, "...unless one made tonight already does"
-    assert advice.move_days(lg, cal, 3, [dict(tonight, team=5)])[0] == wed, "another team's add is theirs"
-    assert advice.move_days(lg, cal, 3, [dict(tonight, adds=[])])[0] == wed, "a drop alone is no add"
+    lg = {"acq": {"limit": 1.0, "per_day": True}, "teams": {"3": {"adds": {"1": 2}}, "5": {"adds": {}}}}
+    assert advice.week_cap(lg, cal, 0) == 7 and advice.adds_left(lg, cal, 3, 0) == 5
+    assert advice.move_days(lg, cal, 3)[0] == tue, \
+        "two adds made Monday (one at night, counting from today): today's add is still open (it was not, under the old reading)"
+    cal.now = _et(tue, 21)
+    assert advice.move_days(lg, cal, 3)[0] == wed, "after today's lock, the next add counts from tomorrow"
+    lg["teams"]["3"]["adds"] = {"1": 7}
+    assert advice.move_days(lg, cal, 3) == [nxt + timedelta(days=i) for i in range(7)], \
+        "the week's 7 used: the next add counts in next week's pool (made after Sunday's first tip-off)"
+    lg["teams"]["3"]["adds"] = {"1": 7, "2": 7}
+    assert advice.move_days(lg, cal, 3) == [], "both pools used"
+    assert advice.adds_left(lg, cal, 5, 0) == 7, "each team has its own"
+    assert advice.week_cap({"acq": {"limit": 2, "per_day": False}}, cal, 0) == 2, "a plain weekly limit"
+    assert advice.week_cap({"acq": {"limit": -1, "per_day": True}}, cal, 0) is None, "no limit"
+
+
+def test_second_add_same_day():
+    """Both streaming spots can turn over the same day, but only with an add to spare after keeping one
+    for each later day an add counts (for its injury news)."""
+    start = date(2026, 11, 2)
+    cal = FakeCal(start, 4, {"BOS": [0, 1, 2, 3], "LAL": [0], "NYK": [1, 2, 3], "MIA": [1, 2, 3]}, now=10_000 + 60)
+    players = {3: player(3, team="BOS", value=900.0, fppg=40.0), 1: player(1, team="LAL", value=40.0, fppg=20.0),
+               2: player(2, team="LAL", value=41.0, fppg=20.0),
+               9: player(9, team="NYK", owner=0, fa="FREEAGENT", value=45.0, fppg=30.0),
+               8: player(8, team="MIA", owner=0, fa="FREEAGENT", value=44.0, fppg=28.0)}
+    for p in players.values():
+        p["odds"] = {str(g["date"]): 1.0 for g in cal.by_team[p["team"]]}
+    lg = league_with([(1, "UT"), (2, "UT"), (3, "UT")])
+    lg["starting"], lg["acq"], lg["slots"] = ["UT", "UT", "UT"], {"limit": 1.0, "per_day": True}, {}
+    day = lambda i: str(start + timedelta(days=i))
+    lg["teams"]["3"]["adds"] = {"1": 1}          # 3 left for 3 days
+    plan = advice.week_plan(lg, players, 3, cal)
+    assert [(m["id"], m["drop"], m["day"]) for m in plan["moves"]] == [(9, 1, day(1)), (8, 2, day(2))], \
+        "no add to spare: one a day: %s" % plan["moves"]
+    assert plan["adds"] == {"left": 3, "cap": 4, "used": 1, "next_week": False}, plan["adds"]
+    lg["teams"]["3"]["adds"] = {}                # 4 left for 3 days: one to spare
+    plan = advice.week_plan(lg, players, 3, cal)
+    assert [(m["id"], m["drop"], m["day"]) for m in plan["moves"]] == [(9, 1, day(1)), (8, 2, day(1))], \
+        "one to spare: both spots turn over on the first day, neither add dropping the other: %s" % plan["moves"]
+    act = advice.plan_action(lg, players, plan, cal)
+    assert "4 adds left this week" in act["why"] and "2 adds that day" in act["why"], act["why"]
 
 
 def test_add_timing():
@@ -602,9 +637,11 @@ def test_moves_roll_into_next_week():
     cal = FakeCal(start, 1, {"BOS": [0]}, now=10_000 + 60)        # the week's last day, after its first tip
     cal.weeks = [(start, start), (start + timedelta(days=1), start + timedelta(days=7))]
     lg = league_with([])
-    lg["acq"] = {"per_day": True}
-    assert advice.move_days(lg, cal, 3, []) == [start + timedelta(days=i) for i in range(1, 8)], \
+    lg["acq"] = {"limit": 1.0, "per_day": True}
+    lg["teams"]["3"]["adds"] = {"2": 1}          # a pickup made after the lock already counts in next week's pool
+    assert advice.move_days(lg, cal, 3) == [start + timedelta(days=i) for i in range(1, 8)], \
         "after the last day's lock, an add counts from next week's first day"
+    assert advice.adds_left(lg, cal, 3, 1) == 6, "next week's pool: 7 days, one used"
 
 def test_trade_helpers():
     players = {i: player(i, value=v) for i, v in ((1, 10.0), (2, 50.0), (3, 80.0), (8, 5.0))}

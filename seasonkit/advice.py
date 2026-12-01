@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from itertools import combinations
 
-from .model import ET, NEAR_TERM_PLAY, OUT_TAGS, REPLACEMENT_FA_RANK, best_lineup, et_date, game_pts, lineup_day, parse_day, project_days
+from .model import ET, NEAR_TERM_PLAY, OUT_TAGS, REPLACEMENT_FA_RANK, best_lineup, game_pts, lineup_day, parse_day, project_days
 
 STREAM_DROPS = 0          # drop candidates tried for each stream besides the streaming spot (see below)
 STREAM_POOL = 40          # free agents tried as streams, by expected points this week
@@ -385,20 +385,34 @@ def stash(league, players, me, free_ir, top=12):
 
 # ---------- this week: when you can make a move, what to add, each day's lineup ----------
 
-def add_day(t, calendar):
-    """The day an add counts from, which is the day ESPN's one-add-a-day limit charges it to: the day it
-    was made, or the next day when made after that day's first tip-off (rosters lock then). Seen
-    2026-11-30: adds at 3:46 PM and 9:46 PM that Monday both went through (ESPN stamped both with
-    Monday's scoring period), the second counting from Tuesday; a limit by the day an add was made
-    would have refused it. So an add made the night before uses up the next day's."""
-    day = et_date(t["at"])
-    first = calendar.first_tip(day)
-    return day + timedelta(days=1) if first and t["at"] >= first else day
+def week_cap(league, calendar, week):
+    """ESPN's add limit for matchup week `week` (0-based), None for no limit. With
+    matchupLimitPerScoringPeriod ("per_day") the limit is per day of the matchup week, pooled: 1 a day
+    makes 7 in a 7-day week, to use on any days, several on one day if you like. Found 2026-12-01 over
+    the whole league's season: 54 times a team made 2-3 adds counting from the same day, and no team
+    went past the week's days (7; 6 in the 6-day opening week)."""
+    if not week_limited(league):
+        return None
+    lo, hi = calendar.weeks[week]
+    return int(league["acq"]["limit"]) * ((hi - lo).days + 1 if league["acq"].get("per_day") else 1)
 
 
-def add_used(txs, me, calendar, day):
-    """Whether one of your adds already counts from `day`."""
-    return any(t["team"] == me and t["adds"] and add_day(t, calendar) == day for t in txs)
+def week_limited(league):
+    """Whether the league limits adds at all (week_cap is None when it does not)."""
+    limit = league["acq"].get("limit")
+    return bool(limit) and limit > 0
+
+
+def adds_left(league, calendar, tid, week):
+    """Adds team `tid` can still make that count in matchup week `week` (0-based), None for no limit.
+    ESPN's own counter (teams[id].adds, matchupAcquisitionTotals by matchup period) charges an add to
+    the week it takes effect in: one made after a day's first tip-off counts from the next day, so a
+    Sunday-night add uses next week's (it matched that in 72 of 74 team-weeks; the week an add was made,
+    47). A waiver claim uses one when it goes through."""
+    cap = None if week is None else week_cap(league, calendar, week)
+    if cap is None:
+        return None
+    return max(0, cap - int((league["teams"][str(tid)].get("adds") or {}).get(str(week + 1), 0)))
 
 
 def week_days(calendar):
@@ -418,24 +432,24 @@ def next_week_days(calendar):
     return [lo + timedelta(days=i) for i in range((hi - lo).days + 1)]
 
 
-def move_days(league, calendar, me, txs=()):
-    """Days left this week on which an add still counts. An add counts from the next day whose
-    first game has not tipped off (conservative: ESPN locks rosters at the day's first game), and
-    with one add a day, that day is gone once an add counts from it, including one made the night
-    before, after the previous day's lock (add_day). When none is left (the week's last day, after
-    the lock), the next week's days: an add made now counts from its first day."""
-    per_day = league["acq"].get("per_day")
+def move_days(league, calendar, me):
+    """Days left this week on which an add still counts: from the next day whose first game has not
+    tipped off (conservative: ESPN locks rosters at the day's first game), while the week has adds
+    left (adds_left; any number can count from one day). When none is left (the week's last day after
+    its lock, or the week's adds used up), the next week's days: the next add counts from its first
+    day, made after this week's last first tip-off."""
+    week = calendar.current_week()
     days = week_days(calendar)
     if days and days[0] == calendar.today:
         first = calendar.first_tip(calendar.today)
         if first and calendar.now >= first:
             days = days[1:]
-    if days and per_day and add_used(txs, me, calendar, days[0]):
-        days = days[1:]
+    if days and adds_left(league, calendar, me, week) == 0:
+        days = []
     if not days:
         days = next_week_days(calendar)
-        if days and per_day and add_used(txs, me, calendar, days[0]):
-            days = days[1:]
+        if days and adds_left(league, calendar, me, week + 1) == 0:
+            days = []
     return days
 
 
@@ -454,23 +468,23 @@ def stream_spots(players, ids, room=0, n=None):
     return set(sorted(pool, key=lambda pid: players[pid]["ros"]["value"])[:max(0, n - room)])
 
 
-def add_options(ids, days, pool, players, starting, calendar, free=(), open_spots=0):
+def add_options(ids, days, pool, players, starting, calendar, free=(), open_spots=0, keep=()):
     """Every free agent in `pool` tried in place of each of your lowest-valued players and the
     streaming spot (`free`), over `days` of simulated daily lineups. -> (points now, [row for each
     free agent's best drop, best first]). net = points gained minus the rest-of-season value given
     up when the player dropped is worth more. For the streaming spot (or an open roster spot, worth
     nothing) the cost is SPOT_VALUE_SHARE of the value change either way, so a holdable player is not
     turned over for a day's gain, and adding one is credited. With an open roster spot, an add needs
-    no drop (drop None)."""
+    no drop (drop None). keep: players never dropped (one added the same day)."""
     base, _, _ = project_days(ids, days, players, starting, calendar)
 
     def horizon_points(p):
         return sum(p["odds"].get(str(d), 0.0) * game_pts(p, d) for d in days)
 
     cands = sorted(pool, key=lambda p: -horizon_points(p))[:STREAM_POOL]
-    drops = sorted((pid for pid in ids if players[pid].get("droppable", True)),
+    drops = sorted((pid for pid in ids if players[pid].get("droppable", True) and pid not in keep),
                    key=lambda pid: players[pid]["ros"]["value"])[:STREAM_DROPS]
-    drops += [pid for pid in free if pid in ids and pid not in drops]
+    drops += [pid for pid in free if pid in ids and pid not in drops and pid not in keep]
     if open_spots > 0:
         drops.append(None)
     best = {}
@@ -575,12 +589,13 @@ def race_first(m, calendar):
                   day.strftime("%A"))})
 
 
-def streams(league, players, me, calendar, txs=(), top=10):
+def streams(league, players, me, calendar, top=10):
     """Best adds for the next day an add still counts, judged on the rest of that matchup week as the
-    streaming spot is, and when to make the best one (add_timing)."""
-    days = move_days(league, calendar, me, txs)
+    streaming spot is, and when to make the best one (add_timing). left: the adds left in that week."""
+    days = move_days(league, calendar, me)
     if not days:
         return {"days": [], "list": []}
+    left = adds_left(league, calendar, me, calendar.week_of(days[0]))
     ids = [e["id"] for e in roster(league, me, include_ir=False) if e["id"] in players]
     pool = [p for p in free_agents(players, instant_only=True, mine=True) if not p["ros"]["out"]]
     room = open_room(league, ids)
@@ -591,7 +606,7 @@ def streams(league, players, me, calendar, txs=(), top=10):
                       round(ok[0]["net"] - ok[1]["net"], 1) if len(ok) > 1 else None) \
         if ok and (days[0] - calendar.today).days <= TIMING_DAYS else None
     return {"days": [str(d) for d in days], "base": round(base, 1), "spot": sorted(spot), "open": room,
-            "list": [r for r in rows if r["gain"] > 0][:top], "when": when}
+            "list": [r for r in rows if r["gain"] > 0][:top], "when": when, "left": left}
 
 
 def hunches(league, players, me, calendar, stream_list, top=8):
@@ -650,30 +665,34 @@ def _since(stamp, cutoff):
         return False
 
 
-def week_plan(league, players, me, calendar, txs=(), stash=None, pick=None, wait=False):
-    """The rest of this matchup week, day by day: the adds worth making and when (one a day, each
-    counting from the day's first tip-off), and the lineup to set each day with the roster you
-    will have then. Each day the streaming spot goes to the free agent who adds most to the week's
-    lineups from that day on, counting half the season value changed (SPOT_VALUE_SHARE); a real player is dropped only if the gain beats his rest-of-season
-    value. stash: {"id", "drop"} of an IR stash to make first; it takes the first day's add, and
-    the spot it frees (when ESPN wants a drop for it) is streamed from the next day. Re-planned on
-    every refresh. pick: the players as the adds are chosen on (upside_view); the lineups and points
-    use `players`."""
+def week_plan(league, players, me, calendar, stash=None, pick=None, wait=False):
+    """The rest of this matchup week, day by day: the adds worth making and when (each counting from
+    the day's first tip-off), and the lineup to set each day with the roster you will have then. Each
+    day the streaming spot goes to the free agent who adds most to the week's lineups from that day on,
+    counting half the season value changed (SPOT_VALUE_SHARE); a real player is dropped only if the
+    gain beats his rest-of-season value. The week's adds are a pool (adds_left): one a day, and a
+    second the same day (at most one a streaming spot) only with an add to spare after keeping one for
+    each later day an add counts, for that day's injury news. stash: {"id", "drop"} of an IR stash to
+    make first; it uses one of the adds, and the spot it frees (when ESPN wants a drop for it) is
+    streamed the same day with an add to spare, else the next day. Re-planned on every refresh. pick:
+    the players as the adds are chosen on (upside_view); the lineups and points use `players`.
+    adds: the pool for the week planned ("left" None: no limit)."""
     pick = pick or players
     asked = stash                 # the loop below uses it up
     days = week_days(calendar)
     if not days or calendar.today > calendar.end:
         return {"days": [], "moves": [], "activate": [], "lineups": [], "points": 0.0, "points_now": 0.0}
     starting = league["starting"]
-    can_move = set(move_days(league, calendar, me, txs))
+    can_move = set(move_days(league, calendar, me))
     if wait:                      # moves start a day later (see the activation check at the end)
         can_move.discard(min(can_move, default=None))
     next_week = bool(can_move) and min(can_move) > days[-1]
     if next_week:                 # this week is done for moves: plan the next one
         days = sorted(can_move)
-    acq = league["acq"]
-    cap = len(days) if acq.get("per_day") or not acq.get("limit") else max(
-        0, int(acq["limit"]) - int((league["teams"][str(me)]["adds"] or {}).get(str(calendar.current_week() + 1), 0)))
+    week = calendar.week_of(days[0])
+    cap = None if week is None else week_cap(league, calendar, week)
+    left = adds_left(league, calendar, me, week)
+    pool_adds = {"left": left, "cap": cap, "used": None if cap is None else cap - left, "next_week": next_week}
     ids = [e["id"] for e in roster(league, me, include_ir=False) if e["id"] in players]
     held = list(ids)
     used, moves = set(ids), []
@@ -683,36 +702,45 @@ def week_plan(league, players, me, calendar, txs=(), stash=None, pick=None, wait
         used |= {a["id"], a["drop"]}
     spot = stream_spots(pick, held, open_spots)
     for i, d in enumerate(days):
-        if d not in can_move or sum(m["kind"] == "add" for m in moves) >= cap:
+        if d not in can_move:
             continue
-        if stash:
-            moves.append({"kind": "stash", "id": stash["id"], "drop": stash.get("drop"), "spot": False, "gain": 0.0,
-                          "ros_cost": 0.0, "net": 0.0, "games": 0, "starts": 0.0, "day": str(d), "by": calendar.first_tip(d)})
-            if stash.get("drop") in held:
-                held.remove(stash["drop"])
-                spot.discard(stash["drop"])
-                open_spots += 1
-            used |= {stash["id"], stash.get("drop")}
-            stash = None
-            continue
-        pool = [p for p in free_agents(pick, instant_only=True, mine=True) if not p["ros"]["out"] and p["id"] not in used]
-        _, rows = add_options(held, days[i:], pool, pick, starting, calendar, spot, open_spots)
-        row = next((r for r in rows if r["ok"]), None)
-        if not row:
-            continue
-        alt = next((r for r in rows if r["ok"] and r["id"] != row["id"]), None)
-        m = dict(row, day=str(d), by=calendar.first_tip(d))
-        if (d - calendar.today).days <= TIMING_DAYS:    # later adds: window set the day before
-            m["when"] = add_timing(pick, calendar, d, m["id"], round(row["net"] - alt["net"], 1) if alt else None)
-        moves.append(m)
-        held = [pid for pid in held if pid != m["drop"]] + [m["id"]]
-        used |= {m["id"], m["drop"]}
-        if m["drop"] is None:
-            open_spots -= 1
-        # the spot goes back to whoever is now worth least: a stream worth more than a kept player is
-        # kept, and that player becomes the spot (2026-11-02: Champagnie, added Friday, was streamed
-        # away Saturday at -72 of season value because he had inherited the spot)
-        spot = stream_spots(pick, held, open_spots)
+        later = sum(1 for x in days[i + 1:] if x in can_move)
+        made = []                 # this day's moves: an add made today is never dropped today
+        while left is None or left > 0:
+            if made and ((left is not None and left <= later) or sum(x["kind"] == "add" for x in made) >= STREAM_SPOTS):
+                break             # a second add today only with one to spare, one kept for each later day
+            if stash:
+                m = {"kind": "stash", "id": stash["id"], "drop": stash.get("drop"), "spot": False, "gain": 0.0,
+                     "ros_cost": 0.0, "net": 0.0, "games": 0, "starts": 0.0, "day": str(d), "by": calendar.first_tip(d)}
+                if stash.get("drop") in held:
+                    held.remove(stash["drop"])
+                    spot.discard(stash["drop"])
+                    open_spots += 1
+                used |= {stash["id"], stash.get("drop")}
+                stash = None
+            else:
+                pool = [p for p in free_agents(pick, instant_only=True, mine=True) if not p["ros"]["out"] and p["id"] not in used]
+                fresh = {x["id"] for x in made}
+                _, rows = add_options(held, days[i:], pool, pick, starting, calendar, spot - fresh, open_spots, keep=fresh)
+                row = next((r for r in rows if r["ok"]), None)
+                if not row:
+                    break
+                alt = next((r for r in rows if r["ok"] and r["id"] != row["id"]), None)
+                m = dict(row, day=str(d), by=calendar.first_tip(d))
+                if (d - calendar.today).days <= TIMING_DAYS:    # later adds: window set the day before
+                    m["when"] = add_timing(pick, calendar, d, m["id"], round(row["net"] - alt["net"], 1) if alt else None)
+                held = [pid for pid in held if pid != m["drop"]] + [m["id"]]
+                used |= {m["id"], m["drop"]}
+                if m["drop"] is None:
+                    open_spots -= 1
+                # the spot goes back to whoever is now worth least: a stream worth more than a kept player is
+                # kept, and that player becomes the spot (2026-11-02: Champagnie, added Friday, was streamed
+                # away Saturday at -72 of season value because he had inherited the spot)
+                spot = stream_spots(pick, held, open_spots)
+            moves.append(m)
+            made.append(m)
+            if left is not None:
+                left -= 1
 
     locked = {e["id"]: e["slot"] for e in roster(league, me, include_ir=False, today=True)}
     today_ids = [pid for pid in locked if pid in players]
@@ -767,7 +795,7 @@ def week_plan(league, players, me, calendar, txs=(), stash=None, pick=None, wait
     first = activate and activate[0]["day"] == str(days[0]) and activate[0]["drop"] \
         and str(days[0]) in players[activate[0]["drop"]]["odds"]
     if first and not wait:
-        later = week_plan(league, players, me, calendar, txs, asked, pick, wait=True)
+        later = week_plan(league, players, me, calendar, asked, pick, wait=True)
         if later["points"] > total:
             later["waited"] = {"drop": activate[0]["drop"], "gain": round(later["points"] - total, 1)}
             return later
@@ -775,8 +803,7 @@ def week_plan(league, players, me, calendar, txs=(), stash=None, pick=None, wait
     return {"days": [str(d) for d in days], "next_week": next_week, "moves": moves, "activate": activate,
             "lineups": lineups, "points": round(total, 1),
             "as_is": {"lineups": as_is, "points": round(as_is_total, 1)},
-            "points_now": round(now_pts, 1), "move_days": sorted(str(d) for d in can_move),
-            "preseason_add": calendar.today < calendar.start and bool(acq.get("per_day")),
+            "points_now": round(now_pts, 1), "move_days": sorted(str(d) for d in can_move), "adds": pool_adds,
             "spot": sorted(stream_spots(pick, ids, open_room(league, ids))), "open": open_room(league, ids)}
 
 
@@ -1232,10 +1259,11 @@ H2H_MOVES_DAYS = 10       # the opponent's moves shown, days back
 def h2h(league, players, me, calendar, match, plan=None, moves=None, txs=()):
     """The head-to-head detail for a matchup from `matchup`. Each side two ways ("views"): its roster as
     it is, and with moves: yours the week plan's (IR activations, stashes, adds), theirs anyone back
-    from IR activated plus the best free agent streamed each day an add counts (one a day, in place of
-    their lowest-valued player). Each view: the best lineup for every day left (today's ESPN slots hold
-    for anyone locked), its points and expected starts, and who carries it. Also the opponent's recent
-    moves and adds, their players in doubt, and the calls that follow. Adds `match["h2h"]`."""
+    from IR activated plus the best free agent streamed each day an add counts, in place of their
+    lowest-valued player, on as many days as they have adds left (the days that gain most). Each view:
+    the best lineup for every day left (today's ESPN slots hold for anyone locked), its points and
+    expected starts, and who carries it. Also the opponent's recent moves, each side's adds made and
+    left this week, their players in doubt, and the calls that follow. Adds `match["h2h"]`."""
     if not match or not match.get("me") or not match.get("them"):
         return match
     starting, opp, ahead = league["starting"], match["opp"], match["ahead"]
@@ -1293,6 +1321,7 @@ def h2h(league, players, me, calendar, match, plan=None, moves=None, txs=()):
                               "at_stake": round((len(odds) - sum(odds)) * p["ros"]["fppg"], 1)})
         doubt.sort(key=lambda r: -r["at_stake"])
         info[side] = {"doubt": doubt, "adds": (league["teams"][str(tid)].get("adds") or {}).get(str(match["period"]), 0),
+                      "left": adds_left(league, calendar, tid, match["period"] - 1),
                       "ids": ids, "today": today_ids, "swaps": swaps, "as_is": as_is}
 
     # yours with the week plan, when it covers this matchup
@@ -1334,14 +1363,15 @@ def h2h(league, players, me, calendar, match, plan=None, moves=None, txs=()):
         planned = views["me"]["moves"]["total"]
 
     # theirs: anyone in IR back on his projected return (`held`), then the best free agent each day an
-    # add counts, in place of their lowest-valued droppable player, on that day's simulated lineup
+    # add counts, in place of their lowest-valued droppable player, on that day's simulated lineup, on
+    # as many days as they have adds left this week (the days that gain most). A second stream the same
+    # day is not counted.
     held_days = info["them"]["as_is"]
     act = [{"id": pid, "drop": out, "day": str(d)} for d, pid, out in info["them"]["swaps"] if d <= days[-1]] if days else []
     drop = weakest(players, [{"id": x} for x in held_days[-1]]) if held_days else None
-    threat, rosters = [], []
+    tops = {}
     for d, here in zip(days, held_days):
         if d not in add_days:
-            rosters.append(here)
             continue
         cands = lambda r: [(x, players[x]["odds"].get(str(d), 0.0), game_pts(players[x], d), players[x]["slots"])
                            for x in r if players[x]["odds"].get(str(d), 0.0) > 0 and calendar.game_on(players[x]["team"], d)]
@@ -1352,8 +1382,16 @@ def h2h(league, players, me, calendar, match, plan=None, moves=None, txs=()):
             pts, _ = lineup_day(cands(swap(here, drop, p["id"])), starting, str(d))
             if pts - base_pts > top[1]:
                 top = (p["id"], pts - base_pts)
-        threat.append([str(d), top[0], round(top[1], 1)])
-        rosters.append(swap(here, drop, top[0]) if top[0] else here)
+        tops[d] = top
+    if info["them"]["left"] is not None:
+        spend = set(sorted((d for d in tops if tops[d][0]), key=lambda d: -tops[d][1])[:info["them"]["left"]])
+        tops = {d: (t if d in spend else (None, 0.0)) for d, t in tops.items()}
+    threat, rosters = [], []
+    for d, here in zip(days, held_days):
+        top = tops.get(d)
+        if top is not None:
+            threat.append([str(d), top[0], round(top[1], 1)])
+        rosters.append(swap(here, drop, top[0]) if top and top[0] else here)
     views["them"]["moves"] = view(opp, rosters, match["them"]["score"])
     views["them"]["moves"]["activate"] = act
     views["them"]["moves"]["streams"] = {t[0]: {"id": t[1], "drop": drop, "gain": t[2]} for t in threat if t[1]}
@@ -1375,6 +1413,7 @@ def h2h(league, players, me, calendar, match, plan=None, moves=None, txs=()):
 
     reach = round(views["them"]["moves"]["total"] - views["them"]["as_is"]["total"], 1)
     h = {"views": views, "doubt": {s: info[s]["doubt"] for s in info}, "adds": {s: info[s]["adds"] for s in info},
+         "left": {s: info[s]["left"] for s in info},
          "threat": threat, "reach": reach, "their_moves": feed, "planned": planned}
     h["calls"] = h2h_calls(players, match, h, calendar, views["me"]["as_is"]["total"], views["them"]["as_is"]["total"],
                            planned, plan if planned is not None and not views["me"]["moves"].get("carried") else None)
@@ -1439,8 +1478,10 @@ def h2h_calls(players, match, h, calendar, me_pts, them_pts, planned, plan=None)
         best = max(h["threat"], key=lambda t: t[2])
         act = h["views"]["them"].get("moves", {}).get("activate") or []
         calls.append({"urgency": "fyi", "title": "Their reach with moves: up to +%d" % reach,
-                      "why": "%sIf they add the best free agent every day an add still counts (they have made %d this week). Their best day: %s, %s (+%d)." % (
+                      "why": "%sIf they spend %s on the best free agent of the day, on the days that gain most (%d made this week). Their best day: %s, %s (+%d)." % (
                           "".join("%s comes back from their IR %s (counted either way). " % (name(players, x["id"]), parse_day(x["day"]).strftime("%a") if x.get("day") else "") for x in act),
+                          "every day an add still counts" if (h.get("left") or {}).get("them") is None
+                          else "the %s they have left" % plural(h["left"]["them"], "add"),
                           h["adds"]["them"], parse_day(best[0]).strftime("%a"), name(players, best[1]) if best[1] else "nobody", best[2])})
     for r in h["doubt"]["them"][:2]:
         if r["at_stake"] >= 10:
@@ -1549,8 +1590,8 @@ def actions(league, players, me, calendar, ir, lineup, ups, stash_list, stream_l
         if planned and planned["by"]:
             if not st["by"] or planned["by"] < st["by"]:
                 st["by"] = planned["by"]
-            st["why"] += (" The week plan gives him %s's add, so make it before that day's first tip-off; "
-                          "streaming starts the day after." % parse_day(planned["day"]).strftime("%A"))
+            st["why"] += (" The week plan makes it %s, before that day's first tip-off; it uses one of the week's adds."
+                          % parse_day(planned["day"]).strftime("%A"))
         acts.append(st)
     if trades and trades["list"] and trades["list"][0]["gain"] >= TRADE_ACTION_GAIN:
         acts.append(trade_action(league, players, trades))
@@ -1576,6 +1617,15 @@ def season_note(players, m):
         abs(m["season"]), "more" if m["season"] > 0 else "less", name(players, m["drop"]))
 
 
+def pool_note(left, same_day=1, next_week=False):
+    """What an add costs from the week's pool (adds_left: before the add; None, no limit)."""
+    if left is None:
+        return ""
+    both = " The plan makes %d adds that day: an add to spare, after keeping one for each later day." % same_day if same_day > 1 else ""
+    return " Uses 1 of your %d adds left %s week (any day, several a day if you like).%s" % (
+        left, "next" if next_week else "this", both)
+
+
 def add_urgency(start, by, calendar):
     """An add's urgency: now once its window is open (add_timing's "from") and its deadline is within a day."""
     return "now" if (not start or start <= calendar.now) and by and by - calendar.now <= 86400 else "soon"
@@ -1587,8 +1637,7 @@ def stream_action(league, players, stream_list, calendar):
     first = calendar.first_tip(parse_day(stream_list["days"][0]))
     why = w.get("why") or "Adds lock at the day's first tip-off%s, and the gain shrinks with each day you wait." % (
         " (%s)" % clock(first) if first else "")
-    if league["acq"].get("per_day"):
-        why += " Uses your one add for the day."
+    why += pool_note(stream_list.get("left"), next_week=parse_day(stream_list["days"][0]) > max(week_days(calendar), default=calendar.today))
     return {"kind": "stream", "urgency": add_urgency(w.get("from"), first, calendar), "from": w.get("from"), "by": first,
             "player": s["id"], "drop": s["drop"],
             "title": "Stream %s for %s (+%.0f points this week)" % (name(players, s["id"]), name(players, s["drop"]), s["gain"]),
@@ -1608,8 +1657,7 @@ def plan_action(league, players, plan, calendar):
     why = w.get("why") or ("An add counts from the next day's first tip-off%s; after that it counts a day later and gains less. "
                            "When to make it (right after the day before's first tip-off, or in the hour before its own) "
                            "is set the day before, once that day's injury news is in." % (" (%s)" % clock(first) if first else ""))
-    if league["acq"].get("per_day"):
-        why += " Uses your one add for that day."
+    why += pool_note((plan.get("adds") or {}).get("left"), sum(x["day"] == m["day"] for x in adds), bool(plan.get("next_week")))
     first_up = "".join("First activate %s from IR%s: ESPN blocks the add until then. " % (
         name(players, a["id"]), " (drop %s)" % name(players, a["drop"]) if a["drop"] else "") for a in plan.get("activate", []))
     detail = first_up + "%s over the rest of the week's lineups%s." % ("%+.0f points" % m["gain"],
@@ -1732,8 +1780,10 @@ def stash_action(league, players, me, stash_list, waivers, calendar):
     else:
         steps.append("Add him%s." % (", dropping %s" % dname if drop else " into your open roster spot"))
     steps.append("Once he is yours, move him to IR.")
-    if league["acq"].get("per_day"):
-        steps.append("He uses your one add for that day, so streaming waits a day.")
+    week = calendar.current_week() if week_limited(league) else None
+    left = adds_left(league, calendar, me, week) if week is not None else None
+    if left is not None:
+        steps.append("He uses one of the week's adds (%d left)." % left)
     if net > 0:
         steps.append("The day after, stream the open spot again (the Week tab has the pick).")
     if n == 1:
