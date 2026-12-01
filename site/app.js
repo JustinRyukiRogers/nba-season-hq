@@ -48,6 +48,20 @@ function dayLabel(iso) { return isoDate(iso).toLocaleDateString('en-US', { weekd
 function dayShort(iso) { return isoDate(iso).toLocaleDateString('en-US', { weekday: 'short', month: 'numeric', day: 'numeric', timeZone: 'UTC' }); }
 function timeLabel(ts) { return new Date(ts * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: TZ }); }
 function whenLabel(ts) { return new Date(ts * 1000).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: TZ }); }
+function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : s; }
+// when to make a planned add (advice.add_timing): right after the previous day's first tip, or, waiting on
+// injury news, in the hour before the day's first tip
+function addWindow(m) {
+  const w = m.when;
+  if (!w) return (m.by ? `by ${timeLabel(m.by)}` : 'before the first game') + ', window set the day before';
+  if (w.wait) return `wait for the news, add ${timeLabel(w.from)}–${timeLabel(w.by)}`;
+  return w.from && w.from > Date.now() / 1000 ? `after ${whenLabel(w.from)}` : `now, before ${whenLabel(w.by)}`;
+}
+// an action's time chip: its window when it has one (from–by), else its deadline
+function windowLabel(a) {
+  if (a.from && a.by && a.from > Date.now() / 1000) return ' · ' + whenLabel(a.from) + ' – ' + whenLabel(a.by);
+  return a.by ? ' · by ' + whenLabel(a.by) : '';
+}
 function ago(ts) {
   const s = Date.now() / 1000 - ts;
   if (s < 90) return 'just now';
@@ -475,7 +489,7 @@ function h2hCalls(m) {
   const acts = (!m.ahead || (W && W.next_week)) ? visibleActs().filter(a => kinds.has(a.kind)) : [];
   const item = c => {
     const u = urgencyOf(c);
-    return `<details class="call ${u}"><summary><span class="urg ${u}">${URGENCY[u]}${c.by ? ' · by ' + esc(whenLabel(c.by)) : ''}</span>${esc(c.title)}</summary>
+    return `<details class="call ${u}"><summary><span class="urg ${u}">${URGENCY[u]}${esc(windowLabel(c))}</span>${esc(c.title)}</summary>
       ${c.detail ? `<div class="d">${esc(c.detail)}</div>` : ''}${c.why ? `<div class="d">${esc(c.why)}</div>` : ''}</details>`;
   };
   return `<div class="h2h-h">The calls</div>${acts.map(item).join('')}${m.h2h.calls.map(item).join('')}
@@ -756,7 +770,7 @@ function actionCard(a) {
   for (const id of a.sit || []) pills.push(pill(id, 'bench'));
   for (const id of a.give || []) pills.push(pill(id, 'give'));
   for (const id of a.get || []) pills.push(pill(id, 'get'));
-  const chip = `<span class="urg ${u}">${URGENCY[u]}${a.by ? ' · by ' + esc(whenLabel(a.by)) : ''}</span>`;
+  const chip = `<span class="urg ${u}">${URGENCY[u]}${esc(windowLabel(a))}</span>`;
   const x = `<button class="dismiss" data-dismiss="${esc(actKey(a))}" title="Done or not doing it: hide until tomorrow" aria-label="Hide until tomorrow">×</button>`;
   return `<div class="card act ${u}">${x}<div class="t">${chip}${esc(a.title)}</div>`
     + (a.detail ? `<div class="d">${esc(a.detail)}</div>` : '')
@@ -855,8 +869,9 @@ function viewWeek() {
         continue;
       }
       out.push(`<div class="card act ${m === W.moves[0] && m.by && m.by - Date.now() / 1000 <= 86400 ? 'now' : 'soon'}">
-        <div class="t">${esc(dayLabel(m.day))}${m.by ? ` · before ${esc(timeLabel(m.by))}` : ''}: add ${esc(p.name)}, ${m.drop ? 'drop ' + esc(P(m.drop).name) : 'into the open spot'}</div>
+        <div class="t">${esc(dayLabel(m.day))} · ${esc(addWindow(m))}: add ${esc(p.name)}, ${m.drop ? 'drop ' + esc(P(m.drop).name) : 'into the open spot'}</div>
         <div class="d">${signed(m.gain)} points over the rest of the week's lineups${m.ros_cost >= 1 ? `, less ${n0(m.ros_cost)} of rest-of-season value given up` : ''}${m.spot ? ' · streaming spot' : ''}${m.drop && Math.abs(m.season || 0) >= 1 ? ` · season ${signed(m.season)} vs ${esc(P(m.drop).name)} (not counted)` : ''}.</div>
+        ${m.when ? `<div class="why"><b>When:</b> ${esc(m.when.why)}</div>` : ''}
         <div class="who">${pill(m.id, 'add')}${m.drop ? pill(m.drop, 'drop') : ''}</div></div>`);
     }
   } else {
@@ -868,13 +883,17 @@ function viewWeek() {
     free agent when one adds most to the rest of the week's lineups, each add dropping whichever of the two costs the week less (a move that loses points this week waits). Streams never drop a player you keep; season-long adds are a separate list.
     Replayed on this season's real days (weeks 2-6, every team's roster, Nov 30), two spots beat one by about 16 points a week.
     One add a day; an add counts from the next day whose first game has not tipped off (ESPN locks rosters at the day's first game), so each add
-    above has to be made before that day's first tip. Re-planned on every refresh.
+    above has to be made before that day's first tip, and one made after the previous day's first tip uses up that day's add. Each add says when:
+    right after the previous day's first tip (it then counts from its day, and the player dropped keeps that night's game), or, when a starter on
+    that day's teams is in doubt and a free agent behind him could top the pick, in the hour before the day's first tip, once the calls are in.
+    A pick who beats the next option by 5+ points, or is their best stream too, goes early anyway. Only the next add (counting from today or
+    tomorrow) gets a window: injury news for later days changes too fast, so theirs are set the day before. Re-planned on every refresh.
     ${W.preseason_add ? 'ESPN may count the days before the opener as one day for the one-add limit, so an add made before the opener can use up opening day\'s.' : ''}</p>`);
 
   const V = weekLineups(W);
   out.push(`<h2>Day by day: ${V.mine ? 'your roster as it is' : 'with the suggested adds'}</h2>${luToggle(W)}`);
   for (const day of V.lineups) {
-    const moves = day.moves.map(m => `<div class="small"><b>Before ${esc(day.first_tip ? timeLabel(day.first_tip) : 'the first game')}:</b> add ${esc(P(m.id).name)}${
+    const moves = day.moves.map(m => `<div class="small"><b>${m.when ? esc(cap(addWindow(m))) : 'Before ' + esc(day.first_tip ? timeLabel(day.first_tip) : 'the first game')}:</b> add ${esc(P(m.id).name)}${
       m.kind === 'stash' ? ' and move him to IR' + (m.drop ? `, dropping ${esc(P(m.drop).name)}` : '') : m.drop ? ', drop ' + esc(P(m.drop).name) : ' into the open spot'}</div>`).join('');
     const filled = day.slots.filter(r => r[1]);
     const empty = day.slots.length - filled.length;
@@ -1387,6 +1406,7 @@ function waiverList() {
       Points use a near-term number: his own minutes count as much as the preseason guess after 2 games instead of 4, which picked better for the next week in the minutes backtest.
       <b>Season</b> is how much more (or less) he is worth than the player dropped over the rest of the season: shown, not counted.
       Only free agents you can add right away are listed. ${UPSIDE_NOTE}</p>
+      ${st.when ? `<div class="card act ${st.when.wait ? 'soon' : 'now'}"><div class="why"><b>When${st.when.from && st.when.from > Date.now() / 1000 ? ' (' + esc(whenLabel(st.when.from)) + ' – ' + esc(whenLabel(st.when.by)) + ')' : st.when.by ? ' (by ' + esc(whenLabel(st.when.by)) + ')' : ''}:</b> ${esc(st.when.why)}</div></div>` : ''}
       <div class="rows">${list.map(r => { const p = P(r.id); return row(p, [['games', r.games], ['starts', n1(r.starts), '', true], ['+pts', signed(r.gain), r.gain > 0 ? 'pos' : 'neg'], ['season', r.drop ? signed(r.season || 0) : '–', '', true]],
         { meta: meta(p) + (r.drop ? ' · drop ' + esc(P(r.drop).name) : ' · into the open spot') + ` · ceiling ${n0(p.ros.ceiling)}` }); }).join('') || `<div class="empty">${d.waivers.all_on_waivers ? 'Nobody can be added outright until waivers clear.' : 'No pickup improves this week.'}</div>`}</div>
       ${hunchList()}`;

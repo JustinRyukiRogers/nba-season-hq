@@ -376,7 +376,8 @@ class FakeCal:
         return 0
 
     def days_left_in_week(self, week=None):
-        return [self.start + timedelta(days=i) for i in range((self.end - self.start).days + 1)]
+        lo = max(self.start, self.today)
+        return [lo + timedelta(days=i) for i in range((self.end - lo).days + 1)]
 
     def days_left(self):
         return self.days_left_in_week()
@@ -466,6 +467,7 @@ def _week_plan_and_move_days():
     assert (m["id"], m["drop"], m["day"]) == (9, 1, str(start + timedelta(days=1))), m
     assert m["spot"] and m["ros_cost"] == 0.0 and m["net"] == 50.0 and m["season"] == -5.0, \
         "a stream is judged on the week alone; the season change is shown, not counted: %s" % m
+    assert m["when"] and not m["when"]["wait"], "tomorrow's add has its window, early with nobody in doubt: %s" % m
     players[2]["ros"]["value"] = 30.0     # now 2 holds the streaming spot: the stream drops him, never 1
     moved = advice.week_plan(lg, players, 3, cal, [])["moves"]
     assert all(x["drop"] == 2 for x in moved), "a stream only ever replaces the streaming spot: %s" % moved
@@ -501,12 +503,85 @@ def _week_plan_and_move_days():
     assert first["kind"] == "stash" and first["day"] == str(start + timedelta(days=1)), "the stash takes the first add"
     assert (second["id"], second["drop"], second["day"]) == (9, None, str(start + timedelta(days=2))), \
         "streaming starts the next day, in the spot the stash freed: %s" % second
+    assert "when" not in second, "an add two days out gets its window the day before, once that day's news is in"
     assert all(7 not in {r[1] for r in day["slots"]} for day in plan["lineups"]), "a stashed player sits in IR"
     players[1]["ros"]["out"] = True
     assert advice.stream_spots(players, [1, 2]) == {2}, "an Out player goes to IR, not the streaming spot"
-    cal.now = 0
-    txs = [{"team": 3, "adds": [5], "at": int(datetime(2026, 11, 2, 9, tzinfo=model.ET).timestamp())}]
-    assert advice.move_days(lg, cal, 3, txs)[0] == start + timedelta(days=1), "today's one add is used up"
+
+
+def _et(day, h, mi=0):
+    return int(datetime(day.year, day.month, day.day, h, mi, tzinfo=model.ET).timestamp())
+
+
+def test_add_day():
+    """An add made after a day's first tip counts from the next day, and so does ESPN's one-add limit
+    (2026-11-30: adds that Monday at 3:46 PM and 9:46 PM both went through)."""
+    mon = date(2026, 11, 30)
+    tue, wed, thu = (mon + timedelta(days=i) for i in (1, 2, 3))
+    cal = FakeCal(mon, 4, {"BOS": [0, 1, 2, 3]})
+    for g in cal.by_team["BOS"]:
+        g["tip"] = _et(g["date"], 19)
+    cal.today, cal.now = tue, _et(tue, 9)
+    lg = {"acq": {"per_day": True}}
+    morning, night = ({"team": 3, "adds": [5], "at": _et(mon, h, 46)} for h in (15, 21))
+    assert advice.add_day(morning, cal) == mon and advice.add_day(night, cal) == tue
+    assert advice.move_days(lg, cal, 3, [night, morning])[0] == wed, "Monday night's add used up Tuesday's"
+    assert advice.move_days(lg, cal, 3, [morning])[0] == tue, "an add before Monday's lock leaves Tuesday's"
+    today = {"team": 3, "adds": [6], "at": _et(tue, 9)}
+    assert advice.move_days(lg, cal, 3, [today])[0] == wed, "today's one add is used up"
+    cal.now = _et(tue, 21)                       # after Tuesday's lock: the next add counts from Wednesday...
+    tonight = {"team": 3, "adds": [7], "at": _et(tue, 20, 30)}
+    assert advice.move_days(lg, cal, 3, [night])[0] == wed
+    assert advice.move_days(lg, cal, 3, [night, tonight])[0] == thu, "...unless one made tonight already does"
+    assert advice.move_days(lg, cal, 3, [dict(tonight, team=5)])[0] == wed, "another team's add is theirs"
+    assert advice.move_days(lg, cal, 3, [dict(tonight, adds=[])])[0] == wed, "a drop alone is no add"
+
+
+def test_add_timing():
+    """When to add (the user, 2026-12-01): right after the previous day's first tip-off, or, waiting on
+    news of a starter in doubt whose minutes a free agent would take, in the hour before the day's."""
+    mon = date(2026, 11, 30)
+    tue, wed, thu = (mon + timedelta(days=i) for i in (1, 2, 3))
+    cal = FakeCal(mon, 4, {"BOS": [0, 1, 2, 3], "MIA": [1, 2, 3], "LAL": [3]})
+    for gs in cal.by_team.values():
+        for g in gs:
+            g["tip"] = _et(g["date"], 19)
+    cal.by_team["LAL"][0]["tip"] = _et(thu, 22, 30)      # Thursday's late game
+    cal.today, cal.now = tue, _et(tue, 9)
+
+    def guy(pid, team, fppg, mpg, owner=0, odds=1.0):
+        p = player(pid, team=team, owner=owner, fa="FREEAGENT" if owner == 0 else "ONTEAM", fppg=fppg)
+        p["ros"]["mpg"], p["odds"] = mpg, {str(g["date"]): odds for g in cal.by_team[team]}
+        return p
+    players = {1: guy(1, "MIA", 22.0, 28.0),             # the pick
+               2: guy(2, "BOS", 16.0, 18.0),             # a free agent on the BOS bench, behind 3
+               3: guy(3, "BOS", 40.0, 34.0, owner=4)}    # a BOS starter
+    players[3]["odds"][str(wed)] = 0.5
+    w = advice.add_timing(players, cal, wed, 1, lead=2.0)
+    assert w["wait"] and (w["from"], w["by"]) == (_et(wed, 18), _et(wed, 19)), w
+    assert (w["early"], w["late"]) == (_et(tue, 19), _et(wed, 18)), "both windows, for the daily recap: %s" % w
+    assert [(x["id"], x["fill"]) for x in w["watch"]] == [(3, [2])] and "P3 (BOS, 50% to play" in w["why"], w
+    grab = advice.add_timing(players, cal, wed, 1, lead=8.0)
+    assert not grab["wait"] and grab["from"] == _et(tue, 19), "a pick who stands out goes right after Tuesday's tip: %s" % grab
+    players[3]["odds"][str(wed)] = 0.93
+    calm = advice.add_timing(players, cal, wed, 1, lead=2.0)
+    assert not calm["wait"] and not calm["watch"] and "no news to wait for" in calm["why"], calm
+    players[3]["odds"][str(wed)] = 0.5
+    players[2]["ros"]["fppg"] = 5.0
+    assert not advice.add_timing(players, cal, wed, 1, lead=2.0)["wait"], "no fill-in could top the pick: add early"
+    players[2]["ros"]["fppg"] = 16.0
+    players[1]["odds"][str(wed)] = 0.5
+    assert advice.add_timing(players, cal, wed, 1, lead=8.0)["wait"], "the pick himself in doubt: wait for his call"
+    players[1]["odds"][str(wed)] = 1.0
+    players.update({4: guy(4, "LAL", 40.0, 34.0, owner=4, odds=0.5), 5: guy(5, "LAL", 16.0, 18.0)})
+    late = advice.add_timing(players, cal, thu, 1, lead=2.0)
+    assert not late["watch"] and [(x["id"], x["late"]) for x in late["doubt"]] == [(4, True)], \
+        "a call that comes after adds lock is no wait, but the recap still sees him: %s" % late
+    cal.now = _et(tue, 21)
+    assert advice.add_timing(players, cal, wed, 1, lead=8.0)["from"] is None, "past Tuesday's tip: add now"
+    m = {"day": str(wed), "when": advice.add_timing(players, cal, wed, 1, lead=2.0)}
+    advice.race_first(m, cal)
+    assert not m["when"]["wait"] and m["when"]["race"], "their best stream too: no waiting on news"
 
 
 def test_tomorrows_rosters():

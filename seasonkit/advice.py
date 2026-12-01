@@ -104,6 +104,24 @@ HUNCH_MATE_MINUTES = 24.0  # a teammate projected for this many minutes whose ab
 HUNCH_NEWS_DAYS = 4       # an injury report updated this recently is news, not yet in the projections
 HUNCH_ADDS = 1.0          # rise in % owned in a day across ESPN: others smell something
 
+# When to make a stream (the user, 2026-12-01): right after the previous day's first tip-off, when the
+# add already counts from the stream's day and the player dropped keeps that night's game, or in the
+# hour before the stream's day's first tip-off, once its injury news is in. Wait when a starter on a
+# team playing that day is in doubt and a free agent at his position would take his minutes, or when
+# the pick himself is in doubt, unless the pick stands out (a rival can take him while you wait). With
+# no such news, add early. A judgment call, untested; the fill-in numbers come from the 2026-11-17 test
+# (a bench player's first game with a starter newly out).
+WAIT_MINUTES = 26.0        # a player in doubt who plays this much is a starter: his minutes go to someone
+WAIT_ODDS = (0.15, 0.85)   # chance of playing that day that counts as in doubt (day-to-day 0.6, Questionable 0.5, back from Out ~0.7)
+WAIT_TIP_GAP = 90 * 60     # ...when his game tips within this of the day's first tip: later calls often come after adds lock (assumed)
+WAIT_LEAD = 3600           # the late window opens this long before the day's first tip-off
+FILL_IN_MINUTES = 10.0     # a free agent at his position playing this much would take his minutes (the test's bench: 10-22)
+FILL_IN_BUMP = 7.8         # points a fill-in gains that game: the test's big-hole case (one starter out: +3.6), so no wait is missed
+STRONG_EDGE = 5.0          # points this week by which a pick beats the next option: he is added early anyway
+# Only the next add gets a window: one counting from today or tomorrow. Injury news for later days
+# changes too fast to call now (the user, 2026-12-01); the daily recap sets each window the day before.
+TIMING_DAYS = 1
+
 
 def roster(league, team_id, include_ir=True, today=False):
     """A team's roster from tomorrow (moves made after today's lock included), or as it is today."""
@@ -124,6 +142,10 @@ def name(players, pid):
 
 def clock(ts):
     return datetime.fromtimestamp(ts, ET).strftime("%a %b %-d, %-I:%M %p ET")
+
+
+def hour(ts):
+    return datetime.fromtimestamp(ts, ET).strftime("%-I:%M %p ET")
 
 
 def plural(n, word):
@@ -363,8 +385,20 @@ def stash(league, players, me, free_ir, top=12):
 
 # ---------- this week: when you can make a move, what to add, each day's lineup ----------
 
-def my_adds_today(txs, me, calendar):
-    return any(t["team"] == me and t["adds"] and et_date(t["at"]) == calendar.today for t in txs)
+def add_day(t, calendar):
+    """The day an add counts from, which is the day ESPN's one-add-a-day limit charges it to: the day it
+    was made, or the next day when made after that day's first tip-off (rosters lock then). Seen
+    2026-11-30: adds at 3:46 PM and 9:46 PM that Monday both went through (ESPN stamped both with
+    Monday's scoring period), the second counting from Tuesday; a limit by the day an add was made
+    would have refused it. So an add made the night before uses up the next day's."""
+    day = et_date(t["at"])
+    first = calendar.first_tip(day)
+    return day + timedelta(days=1) if first and t["at"] >= first else day
+
+
+def add_used(txs, me, calendar, day):
+    """Whether one of your adds already counts from `day`."""
+    return any(t["team"] == me and t["adds"] and add_day(t, calendar) == day for t in txs)
 
 
 def week_days(calendar):
@@ -387,14 +421,22 @@ def next_week_days(calendar):
 def move_days(league, calendar, me, txs=()):
     """Days left this week on which an add still counts. An add counts from the next day whose
     first game has not tipped off (conservative: ESPN locks rosters at the day's first game), and
-    with one add a day, today is gone once you have used it. When none is left (the week's last day,
-    after the lock), the next week's days: an add made now counts from its first day."""
+    with one add a day, that day is gone once an add counts from it, including one made the night
+    before, after the previous day's lock (add_day). When none is left (the week's last day, after
+    the lock), the next week's days: an add made now counts from its first day."""
+    per_day = league["acq"].get("per_day")
     days = week_days(calendar)
     if days and days[0] == calendar.today:
         first = calendar.first_tip(calendar.today)
-        if (first and calendar.now >= first) or (league["acq"].get("per_day") and my_adds_today(txs, me, calendar)):
+        if first and calendar.now >= first:
             days = days[1:]
-    return days or next_week_days(calendar)
+    if days and per_day and add_used(txs, me, calendar, days[0]):
+        days = days[1:]
+    if not days:
+        days = next_week_days(calendar)
+        if days and per_day and add_used(txs, me, calendar, days[0]):
+            days = days[1:]
+    return days
 
 
 def open_room(league, ids):
@@ -452,9 +494,90 @@ def add_options(ids, days, pool, players, starting, calendar, free=(), open_spot
     return base, sorted(best.values(), key=lambda r: -r["net"])
 
 
+def add_timing(players, calendar, day, pick, lead=None):
+    """When to make an add that counts from `day` (see WAIT_MINUTES): early, from the previous day's
+    first tip-off ("from" None: open now) until `day`'s, or late ("wait"), in the hour before `day`'s
+    first tip-off. -> {"wait", "from", "by", "early", "late", "lead", "doubt", "watch", "why"}: early
+    and late are the two windows' opening times. doubt: every starter in doubt on that day's teams, each
+    with his chance of playing, his tip-off, whether that is too late for his call to come before adds
+    lock ("late"), the free agents who would take his minutes ("fill") and the best one's points that
+    game with the fill-in bump ("could"); the daily recap checks them against fresher news. watch: the
+    ones the call rests on (decided in time, with a free agent behind him). lead: what the pick adds
+    this week over the next option (None: there is no other)."""
+    ds, p = str(day), players[pick]
+    by = calendar.first_tip(day)
+    prev = calendar.first_tip(day - timedelta(days=1))
+    opens = prev if prev and prev > calendar.now else None
+    pts = game_pts(p, day)
+    fas = [q for q in free_agents(players, instant_only=True, mine=True) if not q["ros"]["out"] and q["id"] != pick]
+    doubts = []
+    for q in players.values():
+        g, odds = calendar.game_on(q["team"], day), q["odds"].get(ds)
+        if (g is None or odds is None or q["id"] == pick or not WAIT_ODDS[0] <= odds <= WAIT_ODDS[1]
+                or (q["ros"].get("mpg") or 0.0) < WAIT_MINUTES):
+            continue
+        fill = sorted((b for b in fas if b["team"] == q["team"] and b["id"] != q["id"] and set(b["pos"]) & set(q["pos"])
+                       and (b["ros"].get("mpg") or 0.0) >= FILL_IN_MINUTES and ds in b["odds"]),
+                      key=lambda b: -(b["ros"].get("mpg") or 0.0))[:2]
+        doubts.append({"id": q["id"], "odds": round(odds, 2), "tip": g["tip"], "late": bool(by and g["tip"] - by > WAIT_TIP_GAP),
+                       "fill": [b["id"] for b in fill],
+                       "could": round(max(game_pts(b, day) for b in fill) + FILL_IN_BUMP, 1) if fill else None})
+    doubts.sort(key=lambda w: -(players[w["id"]]["ros"].get("mpg") or 0.0))
+    watch = sorted((w for w in doubts if w["fill"] and not w["late"]), key=lambda w: -w["could"])
+    own = p["odds"].get(ds)
+    unsure = own is not None and own < WAIT_ODDS[1]
+    beat = [w for w in watch if w["could"] > pts]
+    strong = lead is None or lead >= STRONG_EDGE
+    wait = unsure or (bool(beat) and not strong)
+
+    def doubt(ws):
+        return " and ".join("%s (%s, %d%% to play; free agent %s behind him)" % (
+            name(players, w["id"]), players[w["id"]]["team"], round(100 * w["odds"]),
+            " or ".join(name(players, b) for b in w["fill"])) for w in ws[:2])
+    dname, yname = day.strftime("%A"), (day - timedelta(days=1)).strftime("%A")
+    late = "in the hour before %s's first tip-off (%s)" % (dname, hour(by)) if by else "before %s's first game" % dname
+    early = "right after %s's first tip-off (%s)" % (yname, hour(opens)) if opens else "now"
+    after = (" It counts from %s, and the player dropped keeps his %s game." % (dname, yname)
+             if day > calendar.today and not wait else "")
+    if unsure:
+        why = "%s is %d%% to play %s: wait for the call and add %s; if he sits, take the next option." % (
+            p["name"], round(100 * own), dname, late)
+    elif wait:
+        why = ("Wait for the news on %s: if %s sits, a fill-in could top %s's %.0f that game, and %s %s this week, "
+               "so a rival taking him meanwhile costs little. Add %s, once the calls are in: %s if nothing changes." % (
+                   doubt(beat), "he" if len(beat[:2]) == 1 else "either", p["name"], pts, p["name"],
+                   "is level with the next option" if lead < 1 else "leads the next option by only %.0f" % lead, late, p["name"]))
+    elif lead is not None and lead >= STRONG_EDGE:
+        why = "%s leads the next option by %.0f this week, too much to risk on a wait: add him %s.%s%s" % (
+            p["name"], lead, early, " %s may sit, but %s is the better add either way." % (doubt(beat), p["name"]) if beat else "", after)
+    elif lead is None:
+        why = "%s is the only add worth making: take him %s.%s" % (p["name"], early, after)
+    elif watch:
+        why = "%s may sit, but no free agent behind him would top %s's %.0f that game, so there is no news to wait for: add %s, before a rival can.%s" % (
+            doubt(watch), p["name"], pts, early, after)
+    else:
+        why = "No starter on %s's teams is in doubt with a free agent behind him, so there is no news to wait for: add %s, before a rival can.%s" % (
+            dname, early, after)
+    return {"wait": wait, "from": (by - WAIT_LEAD) if wait and by else opens, "by": by,
+            "early": opens, "late": by - WAIT_LEAD if by else None,
+            "lead": lead, "doubt": doubts[:8], "watch": watch[:3], "why": why}
+
+
+def race_first(m, calendar):
+    """A planned add who is also the opponent's best stream is made early, whatever the news: a free
+    agent goes to whoever adds first."""
+    w, day = m["when"], parse_day(m["day"])
+    prev = calendar.first_tip(day - timedelta(days=1))
+    opens = prev if prev and prev > calendar.now else None
+    w.update({"wait": False, "race": True, "from": opens,
+              "why": "He is their best stream too, and a free agent goes to whoever adds first: add him %s rather than wait for %s's news." % (
+                  "right after %s's first tip-off (%s)" % ((day - timedelta(days=1)).strftime("%A"), hour(opens)) if opens else "now",
+                  day.strftime("%A"))})
+
+
 def streams(league, players, me, calendar, txs=(), top=10):
     """Best adds for the next day an add still counts, judged on the rest of that matchup week as the
-    streaming spot is."""
+    streaming spot is, and when to make the best one (add_timing)."""
     days = move_days(league, calendar, me, txs)
     if not days:
         return {"days": [], "list": []}
@@ -463,8 +586,12 @@ def streams(league, players, me, calendar, txs=(), top=10):
     room = open_room(league, ids)
     spot = stream_spots(players, ids, room)
     base, rows = add_options(ids, days, pool, players, league["starting"], calendar, spot, room)
+    ok = [r for r in rows if r["ok"]]
+    when = add_timing(players, calendar, days[0], ok[0]["id"],
+                      round(ok[0]["net"] - ok[1]["net"], 1) if len(ok) > 1 else None) \
+        if ok and (days[0] - calendar.today).days <= TIMING_DAYS else None
     return {"days": [str(d) for d in days], "base": round(base, 1), "spot": sorted(spot), "open": room,
-            "list": [r for r in rows if r["gain"] > 0][:top]}
+            "list": [r for r in rows if r["gain"] > 0][:top], "when": when}
 
 
 def hunches(league, players, me, calendar, stream_list, top=8):
@@ -573,7 +700,10 @@ def week_plan(league, players, me, calendar, txs=(), stash=None, pick=None, wait
         row = next((r for r in rows if r["ok"]), None)
         if not row:
             continue
+        alt = next((r for r in rows if r["ok"] and r["id"] != row["id"]), None)
         m = dict(row, day=str(d), by=calendar.first_tip(d))
+        if (d - calendar.today).days <= TIMING_DAYS:    # later adds: window set the day before
+            m["when"] = add_timing(pick, calendar, d, m["id"], round(row["net"] - alt["net"], 1) if alt else None)
         moves.append(m)
         held = [pid for pid in held if pid != m["drop"]] + [m["id"]]
         used |= {m["id"], m["drop"]}
@@ -1291,6 +1421,8 @@ def h2h_calls(players, match, h, calendar, me_pts, them_pts, planned, plan=None)
                           "title": "Race: %s is their best stream too" % name(players, m["id"]),
                           "why": "Your plan adds him for %s; he is also the most they could gain on %s. A free agent goes to whoever adds first, and taking him also keeps him off their lineup." % (
                               parse_day(m["day"]).strftime("%a"), parse_day(theirs[m["id"]]).strftime("%a"))})
+            if not match.get("ahead") and (m.get("when") or {}).get("wait"):
+                race_first(m, calendar)    # no waiting on news for him (the to-dos are built after this)
     # thin days: where your lineup has the most empty starts compared with theirs
     mine = h["views"]["me"].get("moves") or h["views"]["me"]["as_is"]
     gaps = [(d["date"], mine["open"][i], h["views"]["them"]["as_is"]["open"][i]) for i, d in enumerate(mine["lineups"])]
@@ -1444,14 +1576,20 @@ def season_note(players, m):
         abs(m["season"]), "more" if m["season"] > 0 else "less", name(players, m["drop"]))
 
 
+def add_urgency(start, by, calendar):
+    """An add's urgency: now once its window is open (add_timing's "from") and its deadline is within a day."""
+    return "now" if (not start or start <= calendar.now) and by and by - calendar.now <= 86400 else "soon"
+
+
 def stream_action(league, players, stream_list, calendar):
     s = stream_list["list"][0]
+    w = stream_list.get("when") or {}
     first = calendar.first_tip(parse_day(stream_list["days"][0]))
-    why = "Adds lock at the day's first tip-off%s, and the gain shrinks with each day you wait." % (
+    why = w.get("why") or "Adds lock at the day's first tip-off%s, and the gain shrinks with each day you wait." % (
         " (%s)" % clock(first) if first else "")
     if league["acq"].get("per_day"):
         why += " Uses your one add for the day."
-    return {"kind": "stream", "urgency": "now" if first and first - calendar.now <= 86400 else "soon", "by": first,
+    return {"kind": "stream", "urgency": add_urgency(w.get("from"), first, calendar), "from": w.get("from"), "by": first,
             "player": s["id"], "drop": s["drop"],
             "title": "Stream %s for %s (+%.0f points this week)" % (name(players, s["id"]), name(players, s["drop"]), s["gain"]),
             "detail": "%s left this week." % plural(s["games"], "game")
@@ -1466,8 +1604,10 @@ def plan_action(league, players, plan, calendar):
     m, later = adds[0], adds[1:]
     day = parse_day(m["day"])
     first = m["by"]
-    why = "An add counts from the next day's first tip-off%s; after that it counts a day later and gains less." % (
-        " (%s)" % clock(first) if first else "")
+    w = m.get("when") or {}
+    why = w.get("why") or ("An add counts from the next day's first tip-off%s; after that it counts a day later and gains less. "
+                           "When to make it (right after the day before's first tip-off, or in the hour before its own) "
+                           "is set the day before, once that day's injury news is in." % (" (%s)" % clock(first) if first else ""))
     if league["acq"].get("per_day"):
         why += " Uses your one add for that day."
     first_up = "".join("First activate %s from IR%s: ESPN blocks the add until then. " % (
@@ -1488,11 +1628,17 @@ def plan_action(league, players, plan, calendar):
                                                              name(players, x["drop"]) if x["drop"] else "the open spot")
                                         for x in later) + "."
     when = "today" if day == calendar.today else day.strftime("%a %b %-d")
-    return {"kind": "stream", "urgency": "now" if first and first - calendar.now <= 86400 else "soon", "by": first,
-            "player": m["id"], "drop": m["drop"],
-            "title": "Add %s %s, counting from %s (%+.0f this week)" % (
-                name(players, m["id"]), "for %s" % name(players, m["drop"]) if m["drop"] else "into the open spot", when, m["gain"]),
-            "detail": detail, "why": why}
+    swap = "%s %s" % (name(players, m["id"]), "for %s" % name(players, m["drop"]) if m["drop"] else "into the open spot")
+    start = w.get("from")
+    if w.get("wait"):
+        title = "Wait for %s's injury news, then add %s (%+.0f this week)" % (day.strftime("%a"), swap, m["gain"])
+    elif start and start > calendar.now:
+        title = "Add %s after %s's first tip-off, counting from %s (%+.0f this week)" % (
+            swap, (day - timedelta(days=1)).strftime("%a"), when, m["gain"])
+    else:
+        title = "Add %s, counting from %s (%+.0f this week)" % (swap, when, m["gain"])
+    return {"kind": "stream", "urgency": add_urgency(start, first, calendar), "from": start, "by": first,
+            "player": m["id"], "drop": m["drop"], "title": title, "detail": detail, "why": why}
 
 
 def trade_action(league, players, trades):

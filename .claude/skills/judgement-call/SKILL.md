@@ -32,7 +32,12 @@ For each suggestion, look for:
   player's minutes fell; the board cannot see him.
 - **News since the last refresh.** Use WebSearch for anything decision-relevant that is fresher than the
   cached news (lineup announcements, injury updates, trades). Verify before relying on it.
-- **Timing.** Waiver run times, tip-offs, the claim order, ownership moving.
+- **Timing.** Waiver run times, tip-offs, the claim order, ownership moving. A stream is made in one of
+  two windows (the user's rule, 2026-12-01): right after the previous day's first tip-off, or, when a
+  starter on that day's teams is questionable and a free agent behind him could top the pick, in the hour
+  before that day's first tip-off, once the call is in; a pick who clearly beats the field goes early. The
+  HQ's plan moves carry this as `when` (advice.add_timing); a take can overrule it with fresher news. A
+  waiver claim uses the add of the day it processes (a 3 AM claim: that day's).
 
 Judge candidly, including against the user's own players and against the user's own earlier views. Don't
 over-correct a tested number on one game of evidence: say how strong the evidence is. Two tests showed
