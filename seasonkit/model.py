@@ -115,6 +115,23 @@ def et_date(epoch_s):
     return datetime.fromtimestamp(epoch_s, ET).date()
 
 
+# The HQ's day runs to 3 AM ET, not midnight, so a late game still going after midnight stays on its
+# own night (live points, "today" on the matchup) until it ends (the user, 2026-12-02: Shannon's game
+# was at halftime at 12:10 AM and the HQ showed his night as over). It turns over sooner only if ESPN
+# has already moved its own scoring day on; ESPN was still on the night before at 2:45 AM on Oct 31
+# and at 12:10 AM on Dec 2.
+DAY_TURNS_AT = 3    # hour, ET
+
+
+def hq_day(epoch_s, espn_day=None):
+    """The HQ's day at a moment: the ET date, or the night before until DAY_TURNS_AT, unless ESPN's
+    scoring day (espn_day) has already turned over to today's date."""
+    t = datetime.fromtimestamp(epoch_s, ET)
+    if espn_day == t.date():
+        return espn_day
+    return (t - timedelta(hours=DAY_TURNS_AT)).date()
+
+
 def parse_day(s):
     return date(*map(int, s[:10].split("-")))
 
@@ -122,9 +139,10 @@ def parse_day(s):
 class Calendar:
     """The fantasy calendar from the NBA schedule: matchup weeks, each team's remaining games."""
 
-    def __init__(self, games, periods, final_period, regular_weeks, now=None):
+    def __init__(self, games, periods, final_period, regular_weeks, now=None, espn_period=None):
+        """espn_period: ESPN's current scoring period (1 = opening night), so the day can follow
+        ESPN when it turns over before DAY_TURNS_AT (hq_day)."""
         self.now = int(now or time.time())
-        self.today = et_date(self.now)
         self.by_team = defaultdict(list)
         for g in games:
             day = et_date(g["tip"])
@@ -135,6 +153,7 @@ class Calendar:
         dates = {t: sorted({str(x["date"]) for x in gs}) for t, gs in self.by_team.items()}
         self.weeks = fantasy_calendar.matchup_weeks(dates, periods, final_period)
         self.start, self.end = self.weeks[0][0], self.weeks[-1][1]
+        self.today = hq_day(self.now, self.start + timedelta(days=espn_period - 1) if espn_period else None)
         self.regular = regular_weeks
         self.cup = fantasy_calendar.cup_week(dates, self.weeks)
         self.scheduled = {t: len(gs) for t, gs in self.by_team.items()}

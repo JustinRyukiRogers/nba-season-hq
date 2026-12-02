@@ -518,6 +518,25 @@ def _et(day, h, mi=0):
     return int(datetime(day.year, day.month, day.day, h, mi, tzinfo=model.ET).timestamp())
 
 
+def test_hq_day():
+    """The HQ's day turns over at 3 AM ET, not midnight, so a game running past midnight stays on its
+    night; it turns over sooner only once ESPN's own scoring day has."""
+    tue, wed = date(2026, 12, 1), date(2026, 12, 2)
+    assert model.hq_day(_et(tue, 23, 50)) == tue
+    assert model.hq_day(_et(wed, 0, 10)) == tue, "a game still on at 12:10 AM is Tuesday's"
+    assert model.hq_day(_et(wed, 2, 59)) == tue
+    assert model.hq_day(_et(wed, 3)) == wed
+    assert model.hq_day(_et(wed, 0, 10), espn_day=tue) == tue
+    assert model.hq_day(_et(wed, 0, 10), espn_day=wed) == wed, "ESPN already on Wednesday: follow it"
+    assert model.hq_day(_et(wed, 4), espn_day=tue) == wed, "ESPN still on Tuesday after 3 AM: build.py reads today's rosters by date"
+    assert model.hq_day(_et(date(2026, 11, 1), 2, 30)) == date(2026, 10, 31), "clocks went back at 2 AM: 2:30 is still before 3"
+    games = [{"id": i, "tip": _et(date(2026, 10, 20) + timedelta(days=i), 19), "home": "BOS", "away": "NYK"} for i in range(50)]
+    cal = model.Calendar(games, 8, None, 6, now=_et(wed, 0, 10), espn_period=43)
+    assert cal.start == date(2026, 10, 20) and cal.today == tue, "ESPN's period 43 is Tue Dec 1: %s" % cal.today
+    assert model.Calendar(games, 8, None, 6, now=_et(wed, 0, 10), espn_period=44).today == wed
+    assert model.Calendar(games, 8, None, 6, now=_et(wed, 0, 10)).today == tue
+
+
 def test_recent_form_lean():
     """Streams lean 10% toward his last week's points a game (research/recent_form.py, 2026-12-01)."""
     today = date(2026, 12, 1)

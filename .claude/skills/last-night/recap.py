@@ -1,6 +1,7 @@
 """Facts for a "how was last night" recap, from site/data.json (run `python3 -m seasonkit refresh` first).
 
-Usage: python3 .claude/skills/last-night/recap.py [YYYY-MM-DD]   (default: yesterday, ET)
+Usage: python3 .claude/skills/last-night/recap.py [YYYY-MM-DD]   (default: the night just played: the
+HQ's yesterday, or its today when the refresh ran between midnight and 3 AM ET, before its day turned over)
 """
 import json, sys, datetime as dt
 from pathlib import Path
@@ -11,7 +12,11 @@ d = json.loads((ROOT / "site/data.json").read_text())
 P, LOG, cal, lg = d["players"], d["gamelog"], d["calendar"], d["league"]
 me = lg["me"]
 today = dt.date.fromisoformat(cal["today"])
-night = dt.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else today - dt.timedelta(days=1)
+# the HQ's day runs to 3 AM ET (seasonkit.model.hq_day): a refresh after midnight but before then is
+# still on the night being played, so that night is today's
+pulled_on = dt.datetime.fromtimestamp(d["generated"], ZoneInfo("America/New_York")).date()
+night = (dt.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1
+         else today if pulled_on > today else today - dt.timedelta(days=1))
 dayn = (night - dt.date.fromisoformat(cal["start"])).days
 name = lambda pid: (P.get(str(pid)) or {}).get("name", str(pid))
 team_name = lambda t: lg["teams"][str(t)]["name"] if str(t) in lg["teams"] else str(t)

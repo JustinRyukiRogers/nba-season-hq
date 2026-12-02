@@ -9,7 +9,7 @@ description: Morning-after recap of the user's fantasy night - the score swing, 
 
 ```
 python3 -m seasonkit refresh                          # ~10 s
-python3 .claude/skills/last-night/recap.py [YYYY-MM-DD]   # default: yesterday (ET)
+python3 .claude/skills/last-night/recap.py [YYYY-MM-DD]   # default: the night just played (the HQ's day turns over at 3 AM ET)
 ```
 
 `recap.py` prints the matchup score and projection, every player who played last night for both sides
