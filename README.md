@@ -33,6 +33,9 @@ passphrase, which is `SITE_PASSPHRASE` in `.env`).
 - **Waivers**: best adds (value against your weakest player), IR stashes (free agents tagged Out,
   so IR-eligible, ranked by what they add once back), streams for the rest of the week (points
   added to your daily lineups, minus any long-term value given up), and ESPN-wide trending adds.
+  A stream's game with DraftKings player lines (free through ESPN's API, posted the evening before)
+  counts 75% the lines' number, rebuilt into this league's scoring (`seasonkit/props.py`), and 25%
+  the dashboard's own; both numbers show on the Streams list and the week plan's adds.
 - **Trades**: 1-for-1, 2-for-1 and 1-for-2 trades with each team that add to your simulated
   lineups over the rest of the season and that the other team wins on ESPN's projections
   (counted above a waiver pickup, which is what stops two middling players looking like a star).
@@ -215,7 +218,7 @@ only play C, and the board warns before that pick.
 
 ## Layout
 
-    seasonkit/       in season: pull (ESPN), model (values, lineups), advice (moves), build, crypt.mjs
+    seasonkit/       in season: pull (ESPN), model (values, lineups), advice (moves), props (prop lines), build, crypt.mjs
     site/            the hosted page (static; data.json locally, data.enc when hosted)
     draftkit/        the draft kit: espn, sources, history, calibrate, board, engine, server, static/
     data/league.json league settings (re-read by refresh when cookies are present)

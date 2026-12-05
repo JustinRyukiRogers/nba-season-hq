@@ -58,6 +58,14 @@ STREAM_MAX_SEASON_LOSS = 30.0  # season value a stream may give up (~0.6 a game 
                                # filter, not part of the rank: past it the stream is listed but not planned
 KEEPER_MIN_GAIN = 100.0   # upside value (about season points) a season-long add must beat your weakest kept
                           # player by: ~2 points a game over the rest of the season. A judgment call, untested.
+# Prop lines (2026-12-05, the user: "ship the lines blend"): a stream's points for a game with a DraftKings
+# points line are PROPS_BLEND of the lines' number (seasonkit/props.py) and the rest the HQ's own. On this
+# season's games the lines forecast free agents' games better (error -0.42 a game on opening lines, se
+# 0.10) and picked better streams (each day's best 3 free agents +3.3 a pick, se 1.3; blends of 0.6-1.0
+# about equal). Through the week planner (research/season_review/props_replay.py, weeks 2-7, every team)
+# +7.2 points a team-week with no extra adds, but too noisy to call: the replayed rosters share the free
+# agents, so each week turned on one or two pickups (se about 20 counted by weeks).
+PROPS_BLEND = 0.75
 
 # Trade ideas: a quick screen on rest-of-season value, then the best few per team re-scored with
 # the lineup simulation for both sides.
@@ -345,12 +353,24 @@ def upside_view(players):
             for pid, p in players.items()}
 
 
-def stream_view(players):
+def stream_view(players, lines=None):
     """The players as streams are picked: points a game at the near-term number with the upside lean
     (model.NEAR_PRIOR_GAMES, UPSIDE_RISK). Values stay the season's upside values: the season change
-    shown on a stream (and the streaming spot itself) still read them."""
-    return {pid: dict(p, ros=dict(p["ros"], fppg=p["ros"].get("near_up", p["ros"]["upside"]), value=p["ros"]["value_up"]))
+    shown on a stream (and the streaming spot itself) still read them. lines: {player id: {day: {"fp":
+    the lines' number}}} (props.numbers): a game with a points line counts PROPS_BLEND of the lines'
+    number, through the day's share in ros["limit"] (game_pts)."""
+    view = {pid: dict(p, ros=dict(p["ros"], fppg=p["ros"].get("near_up", p["ros"]["upside"]), value=p["ros"]["value_up"]))
             for pid, p in players.items()}
+    for pid, days in (lines or {}).items():
+        r = (view.get(pid) or {}).get("ros")
+        if not r or r["fppg"] < 1.0:
+            continue
+        lim = dict(r.get("limit") or {})
+        for day, x in days.items():
+            here = r["fppg"] * lim.get(day, 1.0)
+            lim[day] = (PROPS_BLEND * x["fp"] + (1 - PROPS_BLEND) * here) / r["fppg"]
+        r["limit"] = lim
+    return view
 
 
 def free_agents(players, instant_only=False, mine=False):
@@ -1814,6 +1834,17 @@ def add_urgency(start, by, calendar):
     return "now" if (not start or start <= calendar.now) and by and by - calendar.now <= 86400 else "soon"
 
 
+def lines_note(players, pid, days):
+    """DraftKings' number for his first game on `days` (YYYY-MM-DD) with a line, beside the HQ's own."""
+    p = players.get(pid) or {}
+    day = next((d for d in days if (p.get("lines") or {}).get(d)), None)
+    if not day:
+        return ""
+    x = p["lines"][day]
+    return " DraftKings' lines put his %s game at %.1f points (the HQ's own number %.1f)." % (
+        parse_day(day).strftime("%a"), x["fp"], x["hq"])
+
+
 def stream_action(league, players, stream_list, calendar):
     s = stream_list["list"][0]
     w = stream_list.get("when") or {}
@@ -1826,7 +1857,7 @@ def stream_action(league, players, stream_list, calendar):
             "title": "Stream %s for %s (+%.0f points this week)" % (name(players, s["id"]), name(players, s["drop"]), s["gain"]),
             "detail": "%s left this week." % plural(s["games"], "game")
                       + (" Costs %.0f of rest-of-season value." % s["ros_cost"] if s["ros_cost"] >= 1 else "")
-                      + season_note(players, s),
+                      + season_note(players, s) + lines_note(players, s["id"], stream_list["days"]),
             "why": why}
 
 
@@ -1856,7 +1887,7 @@ def plan_action(league, players, plan, calendar):
         detail += " Costs %.0f of rest-of-season value." % m["ros_cost"]
     elif m["ros_cost"] <= -1:
         detail += " Credited %.0f for being worth more over the season." % -m["ros_cost"]
-    detail += season_note(players, m)
+    detail += season_note(players, m) + lines_note(players, m["id"], [m["day"]])
     if later:
         detail += " Then: " + "; ".join("%s add %s for %s" % (parse_day(x["day"]).strftime("%a"), name(players, x["id"]),
                                                              name(players, x["drop"]) if x["drop"] else "the open spot")

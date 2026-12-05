@@ -61,6 +61,14 @@ decision rides on it.
    writers). Those marked LATE tip too long after the lock for a game-day call, but a ruling the day
    before still counts. Then give the add as a move with its urgency, the window's times and why.
 
+   The same section prints DraftKings' lines for the next add's day, rebuilt into this league's points
+   (seasonkit/props.py): each best add's number against the HQ's own, how many games have lines posted,
+   and the free agents the lines rate best. Streams already count 75% of the lines for a game that has
+   them (shipped 2026-12-05). Lines post the evening before, roughly a day ahead (later tip-offs
+   later). When the pick is close and that day's lines aren't up yet, waiting for them is a reason to
+   take the late window. A starter with no points line when his teammates have one is usually out or
+   doubtful.
+
    Adds are a weekly pool, not one a day: 7 a matchup week (1 per day of the week), usable on any day,
    several on one day. Each comes out of the week it counts in, so one made after Sunday's first tip uses
    next week's (found 2026-12-01 over the league's whole season). recap.py prints both sides' adds used

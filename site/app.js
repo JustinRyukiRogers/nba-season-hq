@@ -119,6 +119,21 @@ function depthLabel(p) {
   return ` · <span class="depth d${Math.min(dp.now, 4)}" title="ESPN depth chart: listed ${ord(dp.rank)} at ${esc(dp.pos)}">${esc(what + why)}</span>`;
 }
 const RANK_TAG_MAX = 150;
+// DraftKings' player lines for his game on one of `days`, rebuilt into this league's points (seasonkit/props.py),
+// beside the HQ's own stream number for that game; streams count PROPS_BLEND of the lines
+function linesFor(p, days) {
+  const day = (days || []).find(x => p && p.lines && p.lines[x]);
+  return day ? { day, ...p.lines[day] } : null;
+}
+function linesNote(p, days) {
+  const L = linesFor(p, days);
+  return L ? ` · <span title="DraftKings' lines for his ${esc(dayShort(L.day))} game (points ${n1(L.line)}), rebuilt into this league's scoring, against the HQ's own number; streams count ${Math.round(100 * linesBlend())}% the lines">${esc(dayShort(L.day))}: lines ${n1(L.fp)}, HQ ${n1(L.hq)}</span>` : '';
+}
+function linesBlend() { return (S.data.model || {}).props_blend || 0; }
+function linesPosted() {
+  const L = S.data.lines || {};
+  return Object.entries(L).map(([d, [n, of]]) => `${dayShort(d)} ${n} of ${of}`).join(', ');
+}
 function nextGame(p) {
   const g = (p.next || [])[0];
   if (!g) return 'no games this week';
@@ -879,7 +894,7 @@ function viewWeek() {
       }
       out.push(`<div class="card act ${m === W.moves[0] && m.by && m.by - Date.now() / 1000 <= 86400 ? 'now' : 'soon'}">
         <div class="t">${esc(dayLabel(m.day))} · ${esc(addWindow(m))}: add ${esc(p.name)}, ${m.drop ? 'drop ' + esc(P(m.drop).name) : 'into the open spot'}</div>
-        <div class="d">${signed(m.gain)} points ${m.until && m.until < W.days[W.days.length - 1] ? `while he holds the spot, through ${esc(dayLabel(m.until))}` : "over the rest of the week's lineups"}${m.ros_cost >= 1 ? `, less ${n0(m.ros_cost)} of rest-of-season value given up` : ''}${m.spot ? ' · streaming spot' : ''}${m.drop && Math.abs(m.season || 0) >= 1 ? ` · season ${signed(m.season)} vs ${esc(P(m.drop).name)} (not counted)` : ''}.</div>
+        <div class="d">${signed(m.gain)} points ${m.until && m.until < W.days[W.days.length - 1] ? `while he holds the spot, through ${esc(dayLabel(m.until))}` : "over the rest of the week's lineups"}${m.ros_cost >= 1 ? `, less ${n0(m.ros_cost)} of rest-of-season value given up` : ''}${m.spot ? ' · streaming spot' : ''}${m.drop && Math.abs(m.season || 0) >= 1 ? ` · season ${signed(m.season)} vs ${esc(P(m.drop).name)} (not counted)` : ''}${linesNote(p, [m.day])}.</div>
         ${m.when ? `<div class="why"><b>When:</b> ${esc(m.when.why)}</div>` : ''}
         <div class="who">${pill(m.id, 'add')}${m.drop ? pill(m.drop, 'drop') : ''}</div></div>`);
     }
@@ -900,7 +915,8 @@ function viewWeek() {
     right after the previous day's first tip (it then counts from its day, and the player dropped keeps that night's game), or, when a starter on
     that day's teams is in doubt and a free agent behind him could top the pick, in the hour before the day's first tip, once the calls are in.
     A pick who beats the next option by 5+ points, or is their best stream too, goes early anyway. Only the next add (counting from today or
-    tomorrow) gets a window: injury news for later days changes too fast, so theirs are set the day before. Re-planned on every refresh.</p>`);
+    tomorrow) gets a window: injury news for later days changes too fast, so theirs are set the day before. Re-planned on every refresh.
+    ${linesBlend() ? `A game with DraftKings player lines (posted the evening before) counts ${Math.round(100 * linesBlend())}% the lines' number, rebuilt into this league's scoring, and ${Math.round(100 * (1 - linesBlend()))}% the HQ's own, in picking streams only (posted so far: ${esc(linesPosted())} games).` : ''}</p>`);
 
   const V = weekLineups(W);
   out.push(`<h2>Day by day: ${V.mine ? 'your roster as it is' : 'with the suggested adds'}</h2>${luToggle(W)}`);
@@ -1417,10 +1433,12 @@ function waiverList() {
       A stream only ever replaces one of your streaming spots${(st.spot || []).length ? ` (${st.spot.map(id => esc(P(id).name)).join(', ')}${st.open ? ', or the open roster spot' : ''})` : ''}, whichever costs the week less, never a player you keep.
       Points use a near-term number: his own minutes count as much as the preseason guess after 2 games instead of 4, which picked better for the next week in the minutes backtest.
       <b>Season</b> is how much more (or less) he is worth than the player dropped over the rest of the season: shown, not counted.
-      Only free agents you can add right away are listed. ${UPSIDE_NOTE}</p>
+      Only free agents you can add right away are listed. ${UPSIDE_NOTE}
+      ${linesBlend() ? `<span class="muted">A game with DraftKings player lines counts ${Math.round(100 * linesBlend())}% the lines' number, rebuilt into this league's scoring, and ${Math.round(100 * (1 - linesBlend()))}% the HQ's own
+      (on this season's games the lines forecast free agents' games better and picked better streams). Lines post the evening before a game and move until tip-off; posted so far: ${esc(linesPosted())} games.</span>` : ''}</p>
       ${st.when ? `<div class="card act ${st.when.wait ? 'soon' : 'now'}"><div class="why"><b>When${st.when.from && st.when.from > Date.now() / 1000 ? ' (' + esc(whenLabel(st.when.from)) + ' – ' + esc(whenLabel(st.when.by)) + ')' : st.when.by ? ' (by ' + esc(whenLabel(st.when.by)) + ')' : ''}:</b> ${esc(st.when.why)}</div></div>` : ''}
       <div class="rows">${list.map(r => { const p = P(r.id); return row(p, [['games', r.games], ['starts', n1(r.starts), '', true], ['+pts', signed(r.gain), r.gain > 0 ? 'pos' : 'neg'], ['season', r.drop ? signed(r.season || 0) : '–', '', true]],
-        { meta: meta(p) + (r.drop ? ' · drop ' + esc(P(r.drop).name) : ' · into the open spot') + ` · ceiling ${n0(p.ros.ceiling)}` }); }).join('') || `<div class="empty">${d.waivers.all_on_waivers ? 'Nobody can be added outright until waivers clear.' : 'No pickup improves this week.'}</div>`}</div>
+        { meta: meta(p) + (r.drop ? ' · drop ' + esc(P(r.drop).name) : ' · into the open spot') + ` · ceiling ${n0(p.ros.ceiling)}` + linesNote(p, st.days) }); }).join('') || `<div class="empty">${d.waivers.all_on_waivers ? 'Nobody can be added outright until waivers clear.' : 'No pickup improves this week.'}</div>`}</div>
       ${hunchList()}`;
   }
   // trending
@@ -1440,7 +1458,7 @@ function hunchList() {
       which does not read those signs (tested: a teammate being out did not predict more minutes once his own recent minutes were counted); <b>vs top</b> is what the hunch costs against the best stream above if he only plays to projection.
       A stream lasts a day, so a wrong hunch is cheap.</p>
     <div class="rows">${list.map(r => { const p = P(r.id); return row(p, [['starts', n1(r.starts), '', true], ['+pts', signed(r.net), r.net > 0 ? 'pos' : 'neg'], ['vs top', signed(r.vs_top), r.vs_top >= 0 ? 'pos' : 'neg']],
-      { meta: meta(p) + ' · ' + esc(nextGame(p)) + (r.drop ? ' · drop ' + esc(P(r.drop).name) : ''), note: r.signs.map(esc).join('<br>') }); }).join('')
+      { meta: meta(p) + ' · ' + esc(nextGame(p)) + (r.drop ? ' · drop ' + esc(P(r.drop).name) : '') + linesNote(p, H.days), note: r.signs.map(esc).join('<br>') }); }).join('')
       || '<div class="empty">No free agent playing that day shows a sign.</div>'}</div>`;
 }
 

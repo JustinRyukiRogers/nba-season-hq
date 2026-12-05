@@ -14,7 +14,7 @@ from draftkit.config import (DATA, DEFAULT_SCORING, FGA, FGM, FTA, FTM, MIN, PTS
                              TPA, TPM, load_env, read_json, write_json)
 from draftkit.sources import norm_name
 
-from . import advice, model, pull
+from . import advice, model, props, pull
 
 SITE = ROOT / "site"
 CACHE = ROOT / "cache"                 # public data only (news, schedule, injuries); safe to keep in CI
@@ -38,6 +38,7 @@ OWN_SHRINK = {"2": 150, "3": 200, "ft": 50}  # league-average attempts added bef
 RANK_PG_SHARE = 0.6                    # a per-game rank needs 60% of his team's games so far (the NBA's line is 65 of 82)
 DEPTH_MAX_AGE = 3 * 3600               # depth charts change slowly; refetch (30 requests) at most this often
 REPORT_MAX_AGE = 14 * 60               # the official injury report: look for a newer one at most this often
+PROPS = CACHE / "props.json"           # DraftKings' prop lines for the next day and a half of games (props.update)
 POSITIONS = ("PG", "SG", "SF", "PF", "C")
 MY_TEAM_FALLBACK = 3
 
@@ -483,7 +484,9 @@ def build(cookies=None, now=None, verbose=True, with_news=True):
     ups = advice.upgrades(league, up, me)
     # an IR player who is back gets activated first (the week plan does it), which frees his slot
     stash_list = advice.stash(league, players, me, free_ir + len(advice.ir_returns(league, players, me)))
-    sv = advice.stream_view(players)        # streams lean to the near term (model.NEAR_PRIOR_GAMES)
+    lines, posted = prop_lines(games, raw_pool, players, calendar, now, problems)
+    # streams lean to the near term (model.NEAR_PRIOR_GAMES), and to the lines for a game that has them
+    sv = advice.stream_view(players, lines)
     stream_list = advice.streams(league, sv, me, calendar)
     hunch_list = advice.hunches(league, sv, me, calendar, stream_list)
     on_waivers = [p for p in fas if p["fa"] == "WAIVERS"]
@@ -559,7 +562,9 @@ def build(cookies=None, now=None, verbose=True, with_news=True):
                      "weeks": [[str(a), str(b)] for a, b in calendar.weeks], "regular": calendar.regular,
                      "week": calendar.current_week()},
         "replacement": round(replacement, 2),
-        "model": {"prior_games": model.PRIOR_GAMES, "dtd_play": model.DTD_PLAY, "upside_risk": model.UPSIDE_RISK, "priors_from": priors.get("board_generated")},
+        "model": {"prior_games": model.PRIOR_GAMES, "dtd_play": model.DTD_PLAY, "upside_risk": model.UPSIDE_RISK, "priors_from": priors.get("board_generated"),
+                  "props_blend": advice.PROPS_BLEND},
+        "lines": posted,
         "players": {str(pid): page_player(p, calendar) for pid, p in players.items()},
         "actions": acts, "lineup": lineup, "upgrades": ups, "stash": stash_list, "streams": stream_list,
         "hunches": hunch_list, "takes": load_takes(players, calendar.today, problems),
@@ -575,6 +580,29 @@ def build(cookies=None, now=None, verbose=True, with_news=True):
     if verbose:
         summary(data)
     return data
+
+
+def prop_lines(games, raw_pool, players, calendar, now, problems):
+    """DraftKings' prop lines rebuilt into points (props.numbers), for streams. Each player with a line
+    gets p["lines"] = {day: {"fp", "min", "line" (his points line), "hq": the HQ's own stream number for
+    that game}}. -> (the numbers, {day: [games with player lines, games]} for today and tomorrow)."""
+    try:
+        cache = props.update(read_json(PROPS, {}) or {}, games, now, problems)
+        write_json(PROPS, cache)
+        lines = props.numbers(cache, raw_pool, pull.stat_ids())
+    except Exception as err:
+        problems.append("prop lines unavailable (%s); streams use the HQ's number alone" % type(err).__name__)
+        cache, lines = {}, {}
+    for pid, days in lines.items():
+        p = players.get(pid)
+        if p:
+            near = p["ros"].get("near_up", p["ros"]["upside"])
+            p["lines"] = {d: dict(x, hq=round(near * (p["ros"].get("limit") or {}).get(d, 1.0), 1)) for d, x in days.items()}
+    posted = {}
+    for day in (calendar.today, calendar.today + timedelta(days=1)):
+        ids = [str(g["id"]) for g in games if model.et_date(g["tip"]) == day]
+        posted[str(day)] = [sum(1 for gid in ids if (cache.get(gid) or {}).get("rows")), len(ids)]
+    return lines, posted
 
 
 def update_gamelog(log, raw_pool, games, now):

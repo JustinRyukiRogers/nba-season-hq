@@ -881,6 +881,95 @@ def test_ceiling_and_upside():
     assert drop_fast < drop_slow, "the near-term number follows a drop in minutes faster too: %s" % ((drop_slow, drop_fast),)
 
 
+def test_prop_lines_rebuild():
+    from seasonkit import props
+    from draftkit.config import MIN, PTS, REB
+    assert props.market({0: (20.5, 1.9), 1: (20.5, 1.9)}) == (20.5, 0.5)
+    line, p = props.market({0: (20.5, 1.8), 1: (20.5, 2.0)})
+    assert abs(p - (1 / 1.8) / (1 / 1.8 + 1 / 2.0)) < 1e-9, "the over's price with the vig taken out"
+    assert props.market({0: (20.5, 1.8), 1: (21.5, 2.0)}) == (20.5, 0.5), "an under at another line says nothing"
+    assert props.market({1: (20.5, 1.9)}) is None and props.market({0: (None, 1.9)}) is None
+    assert props.market({0: (20.5, 1.01), 1: (20.5, 100.0)})[1] == 0.97, "clamped"
+    assert props.mean_of("pts", 20.5, 0.5, {}) == 20.5, "no fit: the line"
+    assert abs(props.mean_of("pts", 16.0, 0.5, {"pts": [0.2, 2.0, 1.0]}) - 16.2) < 1e-9, "an even price: line plus the gap"
+    assert props.mean_of("pts", 16.0, 0.6, {"pts": [0.2, 2.0, 1.0]}) > 16.2, "a favored over: above it"
+    r = {"pts": 0.5, "reb": 0.2, "ast": 0.1, "tpm": 0.05, "stl": 0.03, "blk": 0.02, "to": 0.05, "shoot_pp": -0.1}
+    even = lambda x: {0: (x, 1.9), 1: (x, 1.9)}
+    fp, mins = props.game_points({"pts": even(20.0), "reb": even(6.0), "pra": even(30.0)}, r, {})
+    # assists from the combo (30 - 20 - 6 = 4); minutes = 30 / 0.8; the rest at his rates a minute
+    assert abs(mins - 37.5) < 1e-9, mins
+    assert abs(fp - (20 * 0.9 + 6 + 2 * 4 + 37.5 * (0.05 + 4 * 0.03 + 4 * 0.02 - 2 * 0.05))) < 1e-9, fp
+    assert props.game_points({"reb": even(6.0)}, r, {}) is None, "no points line, no number"
+    lg = {"pts": 0.45, "reb": 0.2, "ast": 0.1, "tpm": 0.05, "stl": 0.03, "blk": 0.02, "to": 0.06, "shoot_pp": -0.05}
+    q = props.player_rates({MIN: 900, PTS: 450, REB: 90}, {MIN: 2000, PTS: 800}, lg)
+    assert abs(q["pts"] - (450 + 400 + 100 * 0.45) / 2000) < 1e-9, "this season, last at half, 100 league minutes"
+    assert abs(q["reb"] - (90 + 100 * 0.2) / 2000) < 1e-9 and abs(q["ast"] - 10 / 2000) < 1e-9
+    assert abs(q["shoot_pp"] - 100 * -0.05 / (450 + 400 + 100)) < 1e-9, "no shots logged: the league's share, thinned"
+    # one cached game: a pool player with a points line is numbered on the game's ET date, others are not
+    ids = {"season": "002027", "last": "002026"}
+    stats = lambda pid: {"player": {"id": pid, "stats": [{"id": "002027", "stats": {MIN: 600, PTS: 300, REB: 120}}]}}
+    tip = int(datetime(2026, 12, 6, 1, 0, tzinfo=model.ET).timestamp())     # 1 AM ET
+    cache = {"9": {"at": 0, "tip": tip, "rows": [[1, "pts", 0, 14.5, 1.9], [1, "pts", 1, 14.5, 1.9],
+                                                 [2, "reb", 0, 5.5, 1.9], [3, "pts", 0, 9.5, 1.9]]}}
+    out = props.numbers(cache, [stats(1), stats(2)], ids, fit={})
+    assert list(out) == [1] and list(out[1]) == ["2026-12-06"] and out[1]["2026-12-06"]["line"] == 14.5, out
+    assert props.numbers(cache, [], ids, fit={}) == {}, "no pool, no rates"
+
+
+def test_prop_lines_fetch():
+    from seasonkit import props
+    item = lambda aid, kind, line, price: {"type": {"name": kind}, "current": {"target": {"value": line}},
+                                           "odds": {"decimal": {"value": price}},
+                                           "athlete": {"$ref": "http://x/athletes/%d?lang=en" % aid}}
+    pages = {1: {"pageCount": 2, "items": [item(7, "Total Points", "20.5", 1.87), item(7, "Points Milestones", 25, 3.0),
+                                           {"type": {"name": "Total Points"}, "current": {"target": {"value": 9}}}]},
+             2: {"pageCount": 2, "items": [item(7, "Total Points", 20.5, 1.95), item(8, "Total Points, Rebounds, and Assists", 30.5, None)]}}
+    real = props.espn.http_get
+    props.espn.http_get = lambda url, params, *a, **k: json.dumps(pages[params["page"]]).encode()
+    try:
+        rows = props.game_lines(401)
+    finally:
+        props.espn.http_get = real
+    assert rows == [[7, "pts", 0, 20.5, 1.87], [7, "pts", 1, 20.5, 1.95], [8, "pra", 0, 30.5, None]], rows
+    # which games are fetched: those tipping within AHEAD, again once MAX_AGE old, every time while they have no lines
+    now = 1_000_000
+    games = [{"id": 1, "tip": now + 3600}, {"id": 2, "tip": now + 7200}, {"id": 3, "tip": now + 3600},
+             {"id": 4, "tip": now + props.AHEAD + 60}, {"id": 5, "tip": now - 600}]
+    cache = {"1": {"at": now - 60, "tip": now + 3600, "rows": [[7, "pts", 0, 20.5, 1.9]]},
+             "2": {"at": now - 60, "tip": now + 7200, "rows": []},
+             "3": {"at": now - props.MAX_AGE, "tip": now + 3600, "rows": [[7, "pts", 0, 20.5, 1.9]]},
+             "5": {"at": now - 900, "tip": now - 600, "rows": [[8, "pts", 0, 9.5, 1.9]]},
+             "6": {"at": now - props.KEEP - 7200, "tip": now - props.KEEP - 60, "rows": [[9, "pts", 0, 9.5, 1.9]]}}
+    asked = []
+    real = props.game_lines
+    props.game_lines = lambda gid: asked.append(gid) or (None if gid == 3 else [[gid, "pts", 0, 1.5, 1.9]])
+    problems = []
+    try:
+        out = props.update(cache, games, now, problems)
+    finally:
+        props.game_lines = real
+    assert sorted(asked) == [2, 3], asked
+    assert out["2"]["rows"] == [[2, "pts", 0, 1.5, 1.9]] and out["2"]["at"] == now
+    assert out["3"] == cache["3"] and len(problems) == 1, "a failed fetch keeps the last lines seen"
+    assert "5" in out and "6" not in out, "a game's lines are kept for KEEP after its tip-off"
+
+
+def test_stream_view_blends_lines():
+    d1, d2, d3 = "2026-12-05", "2026-12-06", "2026-12-07"
+    p = player(1)
+    p["ros"].update(fppg=18.0, upside=19.0, near_up=20.0, value=50.0, value_up=60.0, limit={d1: 0.5})
+    low = player(2)
+    low["ros"].update(fppg=0.5, upside=0.5, near_up=0.5, value=0.0, value_up=0.0)
+    lines = {1: {d1: {"fp": 30.0}, d2: {"fp": 12.0}}, 2: {d1: {"fp": 9.0}}, 3: {d1: {"fp": 9.0}}}
+    view = advice.stream_view({1: p, 2: low}, lines)
+    w = advice.PROPS_BLEND
+    assert abs(model.game_pts(view[1], d1) - (w * 30.0 + (1 - w) * 10.0)) < 1e-9, "the lines and the HQ's number under his limit"
+    assert abs(model.game_pts(view[1], d2) - (w * 12.0 + (1 - w) * 20.0)) < 1e-9
+    assert model.game_pts(view[1], d3) == 20.0, "a game without a line keeps the HQ's number"
+    assert p["ros"]["limit"] == {d1: 0.5} and model.game_pts(advice.stream_view({1: p})[1], d2) == 20.0, "the player's own numbers are untouched"
+    assert "limit" not in view[2]["ros"], "no number of his own to blend with"
+
+
 def test_locked_left():
     # a starter whose game has tipped: what is still to come, and whether he counts as a start
     out = player(1, status="OUT", out=True)

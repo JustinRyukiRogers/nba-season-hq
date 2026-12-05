@@ -157,8 +157,19 @@ if not st.get("days"):
     print("  no add counts this week")
 else:
     nxt = dt.date.fromisoformat(st["days"][0])
+    # DraftKings' lines rebuilt into league points (seasonkit/props.py): posted the evening before a game;
+    # streams count model.props_blend of them for a game that has them
+    lines = lambda p, day: (p.get("lines") or {}).get(str(day))
+    vs = lambda x: f"lines {x['fp']:.1f} vs HQ {x['hq']:.1f}" if x else "no lines yet"
     print(f"  the next add counts from {nxt:%a %b %d}. HQ's best adds for it: " + ", ".join(
-        f"{name(r['id'])} ({P[str(r['id'])].get('team')}, {r['gain']:+.0f} week)" for r in st["list"][:4]))
+        f"{name(r['id'])} ({P[str(r['id'])].get('team')}, {r['gain']:+.0f} week, {vs(lines(P[str(r['id'])], nxt))})" for r in st["list"][:4]))
+    if (d.get("model") or {}).get("props_blend"):
+        print(f"  lines posted (games with player lines): " + ", ".join(f"{k} {v[0]} of {v[1]}" for k, v in (d.get("lines") or {}).items())
+              + f"; streams count {d['model']['props_blend']:.0%} the lines")
+        fas = sorted(((p, lines(p, nxt)) for p in P.values() if p.get("fa") == "FREEAGENT" and not p.get("owner") and lines(p, nxt)),
+                     key=lambda t: -t[1]["fp"])
+        if fas:
+            print(f"  free agents by the lines, {nxt:%a}: " + ", ".join(f"{p['name']} ({p['team']}) {vs(x)}" for p, x in fas[:6]))
     planned = [mv for mv in d["plan"]["moves"] if mv["day"] == st["days"][0]]
     for mv in planned:
         print(f"  the plan's move that day: {mv['kind']} {name(mv['id'])} for {name(mv.get('drop'))}")
