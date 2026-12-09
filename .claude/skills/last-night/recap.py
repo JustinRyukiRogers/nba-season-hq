@@ -143,7 +143,7 @@ for a in d["plan"]["activate"]:
 # day's first tip, or in the hour before its own day's first tip when a starter on that day's teams is
 # in doubt. Only the next add: later days' injury news is not in yet.
 ET = ZoneInfo("America/New_York")
-at = lambda ts: dt.datetime.fromtimestamp(ts, ET).strftime("%a %-I:%M %p ET")
+at = lambda ts: dt.datetime.fromtimestamp(ts, ET).strftime("%a %-I:%M %p ET") if ts else "none (no games that day)"
 whose = lambda p: "yours" if p.get("owner") == me else "theirs" if p.get("owner") == m["them"]["team"] else "FA" if not p.get("owner") else "league"
 st = d.get("streams") or {}
 print("\n== Next add: when to make it (decide it here, for this add only) ==")
