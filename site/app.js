@@ -342,7 +342,7 @@ function h2hLastHero(m) {
       ${side('them', opp, m.them.score)}</div>
     <div class="h2h-tug"><i class="me" style="width:${share.toFixed(1)}%"></i><i class="them"></i><b style="left:50%"></b></div>
     <div class="h2h-days" role="tablist" aria-label="Days">${strip}</div>
-    <p class="cap h2h-days-cap">Last week stays here until the end of the new week's first day. The line marks what each side's starters were expected to score.</p>
+    <p class="cap h2h-days-cap">Last week stays here until the end of the new week's first day. The line marks what each side's starters who played were expected to score.</p>
     <div class="h2h-body"><div>${h2hPastDay(m, past.find(([a]) => a.date === S.hd))}</div><div></div></div></section>`;
 }
 function h2hHero() {
@@ -415,33 +415,36 @@ function h2hHero() {
 
   return `<section class="h2h">${head}
     <div class="h2h-days" role="tablist" aria-label="Days">${strip}</div>
-    ${past.length ? '<p class="cap h2h-days-cap">Finished days show what each lineup scored; the line marks what its starters were expected to score, and below, each side against that.</p>' : ''}
+    ${past.length ? '<p class="cap h2h-days-cap">Finished days show what each lineup scored; the line marks what the starters who played were expected to score, and below, each side against that.</p>' : ''}
     <div class="h2h-body"><div>${past.some(([a]) => a.date === S.hd) ? h2hPastDay(m, past.find(([a]) => a.date === S.hd)) : h2hFaceoff(m, days.find(([a]) => a.date === S.hd), A, B)}</div>
       <div>${h2hCalls(m)}${h2hMoves(m)}</div></div>
     ${h2hCarry(m, A, B)}</section>`;
 }
 // A finished day: the lineups each side started, slot by slot, what each starter scored against what he
-// was expected to (chance he plays x points a game, on today's numbers).
+// was expected to (his points a game, on today's numbers). Starters who sat are listed below, not counted.
 function h2hPastDay(m, pair) {
   if (!pair) return '';
   const [a, b] = pair, opp = team(m.opp);
   const cell = (r, side) => {
     if (!r || !r[1]) return `<div class="fo-cell ${side} empty">${r && !r[1] ? 'not in the player pool' : 'empty'}</div>`;
-    const [, pid, exp, act, game] = r, p = P(pid), off = act - exp;
+    const [, pid, exp, act, game, played] = r, p = P(pid), off = act - exp;
     return `<div class="fo-cell ${side}" data-pid="${pid}"><div class="fo-nm">${esc(p.name)}</div>
-      <div class="fo-meta">${esc(p.team)} · ${game ? `expected ${n1(exp)}` : 'no game'}</div>
-      <div class="fo-pts">${game ? `${n0(act)} <small class="${off >= 0.5 ? 'pos' : off <= -0.5 ? 'neg' : 'muted'}">${signed(off)}</small>` : '<span class="muted">–</span>'}</div></div>`;
+      <div class="fo-meta">${esc(p.team)} · ${played ? `expected ${n1(exp)}` : game ? 'did not play' : 'no game'}</div>
+      <div class="fo-pts">${played ? `${n0(act)} <small class="${off >= 0.5 ? 'pos' : off <= -0.5 ? 'neg' : 'muted'}">${signed(off)}</small>` : '<span class="muted">–</span>'}</div></div>`;
   };
   const rows = a.rows.map((r, i) => {
     const t = b.rows[i], x = r[3], y = t ? t[3] : 0;
     return `<div class="fo-row ${x > y + 0.5 ? 'win' : y > x + 0.5 ? 'lose' : ''}">${cell(r, 'me')}<div class="fo-slot">${esc(r[0])}</div>${cell(t, 'them')}</div>`;
   }).join('');
   const head = x => `${n0(x.actual)} <small>expected ${n0(x.expected)} · ${x.played} played</small>`;
+  const sat = x => x.rows.filter(r => r[1] && r[4] && !r[5]).map(r => `${esc(P(r[1]).name)} (${n0(r[2])} a game)`).join(', ');
+  const out = [['You', sat(a)], [esc(opp.abbrev), sat(b)]].filter(([, s]) => s).map(([t, s]) => `${t}: ${s}`).join(' · ');
   return `<div class="fo-head"><span class="me">You · ${head(a)}</span>
       <span class="fo-title">${esc(dayLabel(a.date))} · final</span>
       <span class="them">${esc(opp.abbrev)} · ${head(b)}</span></div>
     <div class="fo">${rows}</div>
-    <p class="cap" style="margin-top:8px">The lineups as started that day (ESPN's box score). Expected is the chance he plays × his points a game
+    ${out ? `<p class="cap" style="margin-top:8px"><b>Started but sat out</b>, not counted in expected: ${out}</p>` : ''}
+    <p class="cap" style="margin-top:8px">The lineups as started that day (ESPN's box score). Expected is each starter who played at his points a game
       on today's numbers, so that day's own game is already in it a little. Bench points don't count and aren't shown.</p>`;
 }
 // One day's best lineups, slot by slot: yours on the left, theirs on the right.

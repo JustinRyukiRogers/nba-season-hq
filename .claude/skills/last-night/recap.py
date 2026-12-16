@@ -68,10 +68,13 @@ def night_report(side, team):
         started = set()
     else:
         print(f"  actual {past['actual']:.0f} vs expected {past['expected']:.1f} ({past['actual'] - past['expected']:+.0f}); "
-              f"{past['played']} played, {past['starts']} expected starts")
+              f"{past['played']} played, {past['sat']} started but sat out")
         started = set()
-        for slot, pid, exp, act, had in past["rows"]:
-            if pid and had:
+        for slot, pid, exp, act, had, played in past["rows"]:
+            if pid and had and not played:
+                started.add(pid)
+                print(f"  {slot:<3}{name(pid)}: sat out ({exp:.0f} a game, not counted in expected)")
+            elif pid and had:
                 started.add(pid)
                 print("  " + (line(pid, slot, exp) or f"{slot:<3}{name(pid)}: {act:.0f} FP (no game log row)"))
     bench = [pid for pid, p in P.items() if p.get("owner") == team and int(pid) not in started and game(pid)]

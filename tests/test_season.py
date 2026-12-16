@@ -1010,6 +1010,29 @@ def test_week_outlook():
     assert len(t["weeks"]) == 1, "no weeks past the season"
 
 
+def test_past_days_count_only_who_played():
+    from seasonkit import build
+    start = date(2026, 10, 20)
+    cal = types.SimpleNamespace(start=start, today=date(2026, 10, 21), weeks=[(start, date(2026, 10, 25))],
+                                current_week=lambda: 0, game_on=lambda team, day: None if team == "NYK" else {"tip": 0})
+    def entry(pid, slot, pts, mins):
+        stats = [{"scoringPeriodId": 1, "statSourceId": 1, "stats": {"40": 30.0}}]       # ESPN's projection: ignored
+        if mins:
+            stats.append({"scoringPeriodId": 1, "statSourceId": 0, "stats": {"40": mins}})
+        return {"playerId": pid, "lineupSlotId": slot, "playerPoolEntry": {"appliedStatTotal": pts, "player": {"stats": stats}}}
+    box = [{"matchupPeriodId": 1, "home": {"teamId": 3, "rosterForCurrentScoringPeriod": {"entries": [
+        entry(1, 0, 35.0, 30.0), entry(2, 1, 0.0, 0), entry(3, 2, 20.0, 25.0), entry(4, 3, 0.0, 12.0), entry(5, 12, 50.0, 30.0)]}}}]
+    players = {i: {"id": i, "team": t} for i, t in ((1, "BOS"), (2, "BOS"), (3, "NYK"), (4, "BOS"), (5, "BOS"))}
+    keep = build.pull.boxscore, build.model.game_pts
+    build.pull.boxscore, build.model.game_pts = (lambda cookies, sp: box), (lambda p, day: 30.0)
+    try:
+        x = build.past_days(None, {"starting": ["PG", "SG", "SF", "PF"], "teams": {"3": {}}}, players, cal, [])[3][0]
+    finally:
+        build.pull.boxscore, build.model.game_pts = keep
+    assert x["actual"] == 55.0 and x["expected"] == 90.0, "full points a game for the three who played, none for who sat: %s" % x
+    assert (x["starts"], x["played"], x["sat"]) == (4, 3, 1), "zero points in 12 minutes is a game; traded since is too: %s" % x
+
+
 def test_rank_players():
     from seasonkit import build
     cal = types.SimpleNamespace(played=lambda team: [None] * 10)

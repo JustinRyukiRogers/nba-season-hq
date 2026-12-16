@@ -190,12 +190,20 @@ def attach_live(league, players, calendar, problems):
         p["live"] = {"pts": round(pts, 1), "min": mins, "state": s["state"], "left": round(left, 3), "detail": s["detail"]}
 
 
+def day_minutes(entry, sp):
+    """Minutes a box-score entry (playerPoolEntry) shows for scoring day sp; 0 if he didn't play."""
+    return next((float((s.get("stats") or {}).get("40") or 0.0) for s in (entry.get("player") or {}).get("stats") or []
+                 if s.get("scoringPeriodId") == sp and s.get("statSourceId") == 0), 0.0)
+
+
 def past_days(cookies, league, players, calendar, problems, week=None):
     """This week's (or an earlier week's: week index) finished days for every team: the lineup each started (ESPN's box score for the day)
-    and what it scored, against what those starters were expected to score (chance he plays x points
-    a game, on today's numbers, so a day's own games are already in them a little). ->
-    {team id: [{date, actual, expected, starts (expected), played (starters who scored), rows: [[slot,
-    pid, expected, actual, had a game]]}]}"""
+    and what it scored, against what the starters who played were expected to score (their points a
+    game, on today's numbers, so a day's own games are already in them a little). A starter who sat
+    (his team played, he didn't) is left out of expected and counted in sat: until 2026-12-13 every
+    starter was scaled by his chance of playing instead, which made every team look about 7% over. ->
+    {team id: [{date, actual, expected, starts (starters whose team played), played, sat, rows: [[slot,
+    pid, points a game, actual, had a game, played]]}]}"""
     week = calendar.current_week() if week is None else week
     if week is None:
         return {}
@@ -218,6 +226,7 @@ def past_days(cookies, league, players, calendar, problems, week=None):
         return {}
     out = {int(tid): [] for tid in league["teams"]}
     for day, sched in boxes:
+        sp = (day - calendar.start).days + 1
         for m in sched:
             if m.get("matchupPeriodId") != week + 1:
                 continue
@@ -231,15 +240,17 @@ def past_days(cookies, league, players, calendar, problems, week=None):
                     if slot not in starting:
                         continue
                     pid, p = e["playerId"], players.get(e["playerId"])
-                    game = bool(p and calendar.game_on(p["team"], day))
-                    exp = model.NEAR_TERM_PLAY * model.game_pts(p, day) if game else 0.0
-                    rows.append([slot, pid if p else None, round(exp, 1),
-                                 round((e.get("playerPoolEntry") or {}).get("appliedStatTotal") or 0.0, 1), game])
+                    entry = e.get("playerPoolEntry") or {}
+                    act, played = entry.get("appliedStatTotal") or 0.0, day_minutes(entry, sp) > 0
+                    # he played: a game, whichever team he was on (he may have been traded since)
+                    game = bool(p and (played or calendar.game_on(p["team"], day)))
+                    exp = model.game_pts(p, day) if game else 0.0
+                    rows.append([slot, pid if p else None, round(exp, 1), round(act, 1), game, bool(p and played)])
                 rows.sort(key=lambda r: league["starting"].index(r[0]))
                 out[tid].append({"date": str(day), "actual": round(sum(r[3] for r in rows), 1),
-                                 "expected": round(sum(r[2] for r in rows), 1),
-                                 "starts": round(sum(model.NEAR_TERM_PLAY for r in rows if r[4]), 1),
-                                 "played": sum(1 for r in rows if r[4] and r[3]), "rows": rows})
+                                 "expected": round(sum(r[2] for r in rows if r[5]), 1),
+                                 "starts": sum(1 for r in rows if r[4]), "played": sum(1 for r in rows if r[5]),
+                                 "sat": sum(1 for r in rows if r[4] and not r[5]), "rows": rows})
     for v in out.values():
         v.sort(key=lambda x: x["date"])
     return out
