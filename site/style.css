@@ -725,3 +725,5 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 }
 .nm .short { display: none; } .lucky b { white-space: nowrap; }
 @media (max-width: 759px) { .nm .full { display: none; } .nm .short { display: inline; } .lucky b { font-size: 20px; } }
+.wk-up { color: var(--c-1); font-weight: 600; } .wt { margin: 2px 0 8px; } .wk-tbl .small { white-space: nowrap; }
+@media (max-width: 759px) { .wk-tbl td:first-child .small:not(div) { display: none; } }

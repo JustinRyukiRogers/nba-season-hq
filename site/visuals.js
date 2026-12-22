@@ -149,7 +149,7 @@ function raceChart(m, A, B) {
       const sd = winSpread() * Math.sqrt(left);
       dash.push([k + 1, sum]); band.push([k + 1, Math.max(0, sum - sd), sum + sd]);
     });
-    return { key, solid, dash, band, total: sum };
+    return { key, solid, dash, band, total: V.total != null ? V.total : sum };      // the scoreboard's own number
   };
   const two = [side('them', B), side('me', A)];
   const top = Math.ceil(Math.max(...two.flatMap(s => [s.total, ...s.band.map(b => b[2])])) / 100) * 100;

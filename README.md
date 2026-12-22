@@ -48,7 +48,12 @@ passphrase, which is `SITE_PASSPHRASE` in `.env`).
   (counted above a waiver pickup, which is what stops two middling players looking like a star).
 - **Injuries**: everyone hurt that a team holds or might add, with ESPN's return estimate, and
   for longer absences the free agents at his positions on his NBA team.
-- **League**: standings with each roster's projected points a week from its starters, this week's scores, adds and drops of the last four days.
+- **League**: standings with each roster's projected points a week from its starters, this week's scores, adds and drops of the last four days,
+  and every team week by week, two ways. **As they stand**: no more adds, players in IR back when expected (the Dashboard's "My lineup"
+  and "Their lineup"). **With best moves**: the best free agent streamed every day that helps, on the adds a team has left
+  (`advice.best_streams`; yours is the week plan for the week it covers). Matchup totals come from the Dashboard's own, so the
+  two can't disagree. Over weeks 2 to 9 (`research/season_review/stream_ceiling.py`) teams adding 5 or more players a week finished
+  127 over their Monday roster and nearest "with best moves"; teams adding 2 or fewer finished 23 over it, nearest "as they stand".
 
 Tap any player for his card: injury report, how his value is built, next games with the chance
 he plays each, fantasy points by period, news.

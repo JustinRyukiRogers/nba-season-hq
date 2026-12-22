@@ -1077,8 +1077,9 @@ def week_plan(league, players, me, calendar, stash=None, pick=None):
         if m["kind"] == "add":
             m["starts"] = round(sum(r[2] or 0.0 for lu in lineups if m["day"] <= lu["date"] <= m["until"]
                                     for r in lu["slots"] if r[1] == m["id"]), 1)
-    # the same days with the roster as it is now: what you get if you make no move
-    as_is, as_is_total = plan_lineups(ids, today_ids, locked, days, [], players, starting, calendar)
+    # the same days with no adds: only what a roster that is held has to do (`held`), as in the matchup and the week table
+    back = [(max(d, days[0]), "activate", pid, x) for d, pid, x in held(league, players, me)[1] if d <= days[-1]]
+    as_is, as_is_total = plan_lineups(ids, today_ids, locked, days, back, players, starting, calendar)
     side = lambda kind: [{"id": pid, "drop": x, "day": str(d), "by": calendar.first_tip(d),
                           "when": ir_timing(players, calendar, (d, k, pid, x), acts, moves, ir)} for d, k, pid, x in acts if k == kind]
     activate = side("activate")
@@ -1087,7 +1088,7 @@ def week_plan(league, players, me, calendar, stash=None, pick=None):
     return {"days": [str(d) for d in days], "next_week": next_week, "moves": moves, "activate": activate, "to_ir": side("to_ir"),
             "acts": [[str(d), kind, pid, x] for d, kind, pid, x in acts], "lineups": lineups, "points": round(total, 1),
             "stash_cost": None if cost is None else round(cost, 1),
-            "as_is": {"lineups": as_is, "points": round(as_is_total, 1)}, "points_now": round(as_is_total, 1),
+            "as_is": {"lineups": as_is, "points": round(as_is_total, 1), "activate": [[str(d), pid, x] for d, _, pid, x in back]}, "points_now": round(as_is_total, 1),
             "move_days": sorted(str(d) for d in can_move),
             "adds": {"left": left, "cap": cap, "used": None if cap is None else cap - left, "next_week": next_week},
             "spot": sorted(stream_spots(players, ids, room)), "open": room}
@@ -1650,20 +1651,64 @@ def matchup(league, players, me, calendar, ahead=0):
 WEEK_TABLE_WEEKS = 4     # the League tab's week table: this week and the next three
 
 
-def week_outlook(league, players, calendar, past=None, weeks=WEEK_TABLE_WEEKS):
+def after_plan(league, players, me, plan):
+    """Your roster once every move in the week plan is made, held from there. -> (ids, swaps) as `held`."""
+    ids = {e["id"] for e in roster(league, me, include_ir=False) if e["id"] in players}
+    in_ir = {e["id"] for e in roster(league, me) if e["slot"] == "IR" and e["id"] in players}
+    for _, kind, pid, drop in (plan or {}).get("acts") or []:
+        apply_act(ids, kind, pid, drop)
+        (in_ir.add if kind in ("to_ir", "stash") else in_ir.discard)(pid)
+    ids = sorted(ids)
+    return ids, ir_swaps(players, ids, in_ir, open_room(league, ids))
+
+
+def best_streams(players, starting, calendar, days, held_days, pool, left):
+    """A held roster's streaming ceiling: the best free agent each day an add still counts, in place of its
+    lowest-valued droppable player, on that day's simulated lineup, on as many days as there are adds left (the
+    days that gain most; left None: no limit). One a day, and blind to the other teams wanting the same player.
+    held_days: the roster each day. -> ({day: (id or None, points gained, starts gained)}, the player dropped)."""
+    first = calendar.first_tip(calendar.today)
+    drop = weakest(players, [{"id": x} for x in held_days[-1]]) if held_days else None
+    tops = {}
+    for d, here in zip(days, held_days):
+        if d < calendar.today or (d == calendar.today and first and calendar.now >= first):
+            continue
+        day = str(d)
+        cands = lambda r: [(x, players[x]["odds"].get(day, 0.0), game_pts(players[x], d), players[x]["slots"])
+                           for x in r if players[x]["odds"].get(day, 0.0) > 0 and calendar.game_on(players[x]["team"], d)]
+        base_pts, base_starts = lineup_day(cands(here), starting, day)
+        best = sorted((p for p in pool if p["odds"].get(day) and p["id"] not in here), key=lambda p: -p["odds"][day] * game_pts(p, d))[:H2H_THREAT_POOL]
+        top, rest = (None, 0.0, 0.0), [x for x in here if x != drop]
+        for p in best:
+            pts, starts = lineup_day(cands(rest + [p["id"]]), starting, day)
+            if pts - base_pts > top[1]:
+                top = (p["id"], pts - base_pts, sum(starts.values()) - sum(base_starts.values()))
+        tops[d] = top
+    if left is not None:
+        spend = set(sorted((d for d in tops if tops[d][0]), key=lambda d: -tops[d][1])[:left])
+        tops = {d: (t if d in spend else (None, 0.0, 0.0)) for d, t in tops.items()}
+    return tops, drop
+
+
+def week_outlook(league, players, calendar, past=None, weeks=WEEK_TABLE_WEEKS, me=None, plan=None, matches=()):
     """Every team's points and expected starts for this week and the next few, from its roster as it is
     (no moves but activating players in IR on their projected return, in place of the lowest-valued
     player when the roster is full: `held`), each week's best daily lineups as in `matchup`. This week adds the score so
     far (ESPN's live total), anyone still in today's games, and the starters who played on its finished
     days (past: build.past_days). -> {"weeks": [{period, dates}], "teams": {team id: [{period, opp,
-    score, points, starts, games}]}}; games = expected games played by the roster, starts = those that
-    fit the lineup (this week: plus the starts already made, which count as both)."""
+    score, points, starts, made, games, moves}]}}; games = expected games played by the roster, starts = those
+    that fit the lineup (this week: plus the starts already "made", which count as both). "moves": the same week
+    with each team's best moves, {points, starts, adds}: its streaming ceiling (best_streams), for `me` the week plan
+    for the week it covers and the ceiling on the roster it leaves (after_plan) for later ones. matches: your
+    matchups with their h2h views (`h2h`), whose totals are used as they are, so the two pages can't disagree."""
     week = calendar.current_week()
     if week is None:
         return None
     span = [w for w in range(week, min(len(calendar.weeks), week + weeks))]
     out = {"weeks": [{"period": w + 1, "dates": [str(calendar.weeks[w][0]), str(calendar.weeks[w][1])]} for w in span],
            "teams": {}}
+    pool = [p for p in free_agents(players, instant_only=True) if not p["ros"]["out"]]
+    shown = {(m["period"], m[side]["team"]): m["h2h"]["views"][side] for m in matches if m and m.get("h2h") for side in ("me", "them")}
     for tid in league["teams"]:
         tid = int(tid)
         ids, swaps = held(league, players, tid)
@@ -1678,7 +1723,17 @@ def week_outlook(league, players, calendar, past=None, weeks=WEEK_TABLE_WEEKS):
                         if on(pid, d) and (g := calendar.game_on(players[pid]["team"], d)) and g["tip"] > calendar.now)
             m = next((m for m in league["matchups"] if m["period"] == w + 1 and tid in (m["home"], m["away"])), None)
             opp = (m["away"] if m["home"] == tid else m["home"]) if m else None
-            score = 0.0
+            score, done, mids, mswaps = 0.0, 0, ids, swaps
+            if tid == me and w > week:
+                mids, mswaps = after_plan(league, players, me, plan)
+            roster_on = [held_on(mids, mswaps, d, players) for d in days]
+            tops, _ = best_streams(players, league["starting"], calendar, days, roster_on, pool, adds_left(league, calendar, tid, w))
+            mpts, mst = pts, starts
+            if tid == me and w > week:
+                mpts, per_day, _ = project_held(mids, mswaps, days, players, league["starting"], calendar)
+                mst = sum(n for _, _, n in per_day)
+            extra = [sum(t[1] for t in tops.values()) + mpts - pts, sum(t[2] for t in tops.values()) + mst - starts]
+            adds = sum(1 for t in tops.values() if t[0])
             if w == week and m:
                 score = (m["home_pts"] if m["home"] == tid else m["away_pts"]) or 0.0
                 live = live_today(league, players, tid, calendar)
@@ -1688,8 +1743,15 @@ def week_outlook(league, players, calendar, past=None, weeks=WEEK_TABLE_WEEKS):
                 done = sum(x["played"] for x in (past or {}).get(tid, []))
                 starts += done
                 games += done + (live["starts"] if live else 0.0)
-            rows.append({"period": w + 1, "opp": opp, "score": round(score, 1), "points": round(score + pts, 1),
-                         "starts": round(starts, 1), "games": round(games, 1)})
+            row = {"period": w + 1, "opp": opp, "score": round(score, 1), "points": round(score + pts, 1),
+                   "starts": round(starts, 1), "made": done, "games": round(games, 1),
+                   "moves": {"points": round(score + pts + extra[0], 1), "starts": round(starts + extra[1], 1), "adds": adds}}
+            v = shown.get((w + 1, tid))
+            if v:
+                best = v.get("stream") or v.get("moves") or v["as_is"]
+                row.update(points=v["as_is"]["total"], starts=round(v["as_is"]["starts"] + done, 1))
+                row["moves"] = {"points": best["total"], "starts": round(best["starts"] + done, 1), "adds": best.get("adds", 0)}
+            rows.append(row)
         out["teams"][str(tid)] = rows
     return out
 
@@ -1742,8 +1804,6 @@ def h2h(league, players, me, calendar, match, plan=None, moves=None, txs=()):
         return match
     starting, opp, ahead = league["starting"], match["opp"], match["ahead"]
     days = [parse_day(d) for d, _, _ in match["me"]["by_day"]]
-    first = calendar.first_tip(calendar.today)
-    add_days = [d for d in days if d > calendar.today or (d == calendar.today and not (first and calendar.now >= first))]
     pool = [p for p in free_agents(players, instant_only=True) if not p["ros"]["out"]]
 
     def view(tid, rosters, score, lineups=None):
@@ -1812,44 +1872,26 @@ def h2h(league, players, me, calendar, match, plan=None, moves=None, txs=()):
             rosters.append(sorted(today_ids if d == calendar.today and not ahead else ids))
         views["me"]["moves"] = view(me, rosters, match["me"]["score"], plan["lineups"])
         views["me"]["moves"]["activate"] = [a for a in plan["activate"] if a.get("day")]
+        views["me"]["moves"]["adds"] = sum(1 for a in plan["acts"] if a[1] in ("add", "stash"))
         planned = views["me"]["moves"]["total"]
     elif ahead and has_plan and not plan.get("next_week"):
-        ids = set(info["me"]["ids"])       # next week: your roster once this week's planned moves are made
-        in_ir = {e["id"] for e in roster(league, me) if e["slot"] == "IR" and e["id"] in players}
-        for _, kind, pid, drop in plan["acts"]:
-            apply_act(ids, kind, pid, drop)
-            (in_ir.add if kind in ("to_ir", "stash") else in_ir.discard)(pid)
-        ids = sorted(ids)
-        swaps = ir_swaps(players, ids, in_ir, open_room(league, ids))
+        ids, swaps = after_plan(league, players, me, plan)       # next week: your roster once this week's planned moves are made
         views["me"]["moves"] = view(me, [held_on(ids, swaps, d, players) for d in days], match["me"]["score"])
         views["me"]["moves"]["activate"] = [a for a in plan["activate"] if a.get("day")]
         views["me"]["moves"]["carried"] = True
         planned = views["me"]["moves"]["total"]
+    if ahead and not (planned is not None and plan.get("next_week")):
+        # next week isn't planned yet: what streaming it would be worth, worked out as theirs is
+        ids, swaps = after_plan(league, players, me, plan)
+        here = [held_on(ids, swaps, d, players) for d in days]
+        mine, out = best_streams(players, starting, calendar, days, here, pool, info["me"]["left"])
+        views["me"]["stream"] = view(me, [swap(r, out, mine[d][0]) if mine.get(d, (None,))[0] else r for d, r in zip(days, here)], match["me"]["score"])
+        views["me"]["stream"]["adds"] = sum(1 for t in mine.values() if t[0])
 
-    # theirs: anyone in IR back on his projected return (`held`), then the best free agent each day an
-    # add counts, in place of their lowest-valued droppable player, on that day's simulated lineup, on
-    # as many days as they have adds left this week (the days that gain most). A second stream the same
-    # day is not counted.
+    # theirs: anyone in IR back on his projected return (`held`), then their streaming ceiling (best_streams)
     held_days = info["them"]["as_is"]
     act = [{"id": pid, "drop": out, "day": str(d)} for d, pid, out in info["them"]["swaps"] if d <= days[-1]] if days else []
-    drop = weakest(players, [{"id": x} for x in held_days[-1]]) if held_days else None
-    tops = {}
-    for d, here in zip(days, held_days):
-        if d not in add_days:
-            continue
-        cands = lambda r: [(x, players[x]["odds"].get(str(d), 0.0), game_pts(players[x], d), players[x]["slots"])
-                           for x in r if players[x]["odds"].get(str(d), 0.0) > 0 and calendar.game_on(players[x]["team"], d)]
-        base_pts, _ = lineup_day(cands(here), starting, str(d))
-        best = sorted((p for p in pool if p["odds"].get(str(d))), key=lambda p: -p["odds"][str(d)] * game_pts(p, d))[:H2H_THREAT_POOL]
-        top = (None, 0.0)
-        for p in best:
-            pts, _ = lineup_day(cands(swap(here, drop, p["id"])), starting, str(d))
-            if pts - base_pts > top[1]:
-                top = (p["id"], pts - base_pts)
-        tops[d] = top
-    if info["them"]["left"] is not None:
-        spend = set(sorted((d for d in tops if tops[d][0]), key=lambda d: -tops[d][1])[:info["them"]["left"]])
-        tops = {d: (t if d in spend else (None, 0.0)) for d, t in tops.items()}
+    tops, drop = best_streams(players, starting, calendar, days, held_days, pool, info["them"]["left"])
     threat, rosters = [], []
     for d, here in zip(days, held_days):
         top = tops.get(d)
@@ -1858,6 +1900,7 @@ def h2h(league, players, me, calendar, match, plan=None, moves=None, txs=()):
         rosters.append(swap(here, drop, top[0]) if top and top[0] else here)
     views["them"]["moves"] = view(opp, rosters, match["them"]["score"])
     views["them"]["moves"]["activate"] = act
+    views["them"]["moves"]["adds"] = sum(1 for t in threat if t[1])
     views["them"]["moves"]["streams"] = {t[0]: {"id": t[1], "drop": drop, "gain": t[2]} for t in threat if t[1]}
 
     # their moves: the league feed (judged) and anything newer in the transactions

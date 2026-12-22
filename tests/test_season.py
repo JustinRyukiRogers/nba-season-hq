@@ -648,7 +648,8 @@ def test_chain_times_an_ir_return():
     plan = advice.week_plan(lg, players, 3, cal)
     a = plan["activate"][0]
     assert a["id"] == 5 and a["drop"] == 2, "P2 has played his last game; P1 (worth less) still plays every day: %s" % a
-    assert plan["points"] == plan["points_now"] + 35.0, plan["points"]
+    assert plan["as_is"]["activate"] == [[str(start + timedelta(days=3)), 5, 1]], "no adds: he still comes back, for the lowest-valued player"
+    assert plan["points"] == plan["points_now"] + 20.0, "the plan is worth P1's last game, not the activation itself: %s" % plan["points"]
 
 
 def ir_week(entries, players, teams, days=5, now=None, adds=None, ir_slots=2):
@@ -1150,7 +1151,7 @@ def test_week_outlook():
         p["odds"] = {str(g["date"]): 1.0 for g in cal.by_team[p["team"]]}
     players[3]["odds"] = {}                     # in IR, not back this week
     lg = league_with([(1, "UT"), (2, "UT"), (3, "IR")])
-    lg["starting"] = ["UT", "UT"]
+    lg["starting"], lg["acq"] = ["UT", "UT"], {}
     lg["matchups"] = [{"period": 1, "home": 3, "away": 5, "home_pts": 100.0, "away_pts": 90.0}]
     t = advice.week_outlook(lg, players, cal, {3: [{"played": 2}, {"played": 1}]})
     w = t["teams"]["3"][0]
@@ -1167,6 +1168,28 @@ def test_week_outlook():
     lg["slots"] = {"BE": 1}
     assert advice.held(lg, players, 3)[1][0][2] is None, "an open roster spot: nobody dropped"
     assert len(t["weeks"]) == 1, "no weeks past the season"
+
+
+def test_week_outlook_best_moves():
+    """The week table's best moves: every team streams the best free agent on the days that help, within its adds;
+    a matchup's own totals win where there is one, so the Dashboard and the League tab can't disagree."""
+    start = date(2026, 11, 2)
+    cal = FakeCal(start, 4, {"BOS": [0, 1, 2, 3], "LAL": [1, 3], "MIA": [0, 2]}, now=0)
+    players = {1: player(1, team="LAL", value=50.0, fppg=30.0), 2: player(2, team="BOS", value=5.0, fppg=10.0), 9: player(9, team="MIA", owner=0, value=8.0, fppg=25.0, fa="FREEAGENT")}
+    for p in players.values():
+        p["odds"] = {str(g["date"]): 1.0 for g in cal.by_team[p["team"]]}
+    lg = league_with([(1, "UT"), (2, "UT")])
+    lg["starting"], lg["acq"] = ["UT", "UT"], {"limit": 7.0, "per_day": False}
+    lg["matchups"] = [{"period": 1, "home": 3, "away": 5, "home_pts": 0.0, "away_pts": 0.0}]
+    row = lambda **kw: advice.week_outlook(lg, players, cal, **kw)["teams"]["3"][0]
+    r = row()
+    assert r["points"] == 2 * 30.0 + 4 * 10.0 and r["moves"] == {"points": r["points"] + 2 * 15.0, "starts": r["starts"], "adds": 2}, r
+    lg["teams"]["3"]["adds"] = {"1": 6}
+    assert row()["moves"]["adds"] == 1, "only as many streams as it has adds left"
+    view = lambda total: {"total": total, "starts": 5.0}
+    m = {"period": 1, "me": {"team": 3}, "them": {"team": 5}, "h2h": {"views": {"me": {"as_is": view(101.0), "moves": view(140.0)}, "them": {"as_is": view(1.0)}}}}
+    r = row(me=3, matches=(m, None), past={3: [{"played": 2}]})
+    assert (r["points"], r["moves"]["points"], r["made"], r["starts"]) == (101.0, 140.0, 2, 7.0), r
 
 
 def test_past_days_count_only_who_played():

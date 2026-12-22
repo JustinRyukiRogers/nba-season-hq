@@ -323,10 +323,11 @@ function h2hWhich() {
 }
 function wkday(iso) { return isoDate(iso).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }); }
 // Which view of each side is shown (S.hv): 'as_is' (the roster as it is) or 'moves' (yours: the
-// suggested moves; theirs: anyone back from IR activated plus the best free agent streamed each day).
+// suggested moves; theirs: the best free agent streamed each day), or, for a week not planned yet,
+// 'stream' (yours worked out as theirs is). Both as_is views bring players in IR back when expected.
 function h2hViews(H) {
   const want = { me: getItem('hq.hv.me') || 'moves', them: getItem('hq.hv.them') || 'as_is' };
-  const pick = side => H.views[side][want[side]] ? want[side] : 'as_is';
+  const pick = side => [want[side], want[side] === 'stream' ? 'moves' : '', 'as_is'].find(k => H.views[side][k]);
   return { me: pick('me'), them: pick('them') };
 }
 // Last week (kept to the end of the new week's first day), this week, next week.
@@ -385,19 +386,20 @@ function h2hHero() {
   const chanceTip = `${pct(win)} to win: the ${n0(Math.abs(margin))}-point projected ${margin >= 0 ? 'lead' : 'deficit'} against how far final margins landed from forecasts like this in weeks 2 to 9. Then, favorites given 75% won 72%, and those given 86% won 79%.`;
   const live = !m.ahead && (m.me.score || m.them.score);
   const toggle = h2hToggle(m);
-  const LABEL = { me: ['My lineup', 'Suggested moves'], them: ['Their lineup', 'If they stream'] };
-  const vseg = side => H.views[side].moves
-    ? `<div class="seg vseg ${side}">${['as_is', 'moves'].map((k, i) => `<button data-hv="${side}:${k}" class="${which[side] === k ? 'on' : ''}">${LABEL[side][i]}</button>`).join('')}</div>`
+  const LABEL = { me: { as_is: 'My lineup', moves: H.views.me.stream ? 'After moves' : 'Suggested moves', stream: 'If I stream' }, them: { as_is: 'Their lineup', moves: 'If they stream' } };
+  const made = side => !m.ahead && m.past ? m.past[side].reduce((t, x) => t + (x.played || 0), 0) : 0;
+  const vseg = side => H.views[side].moves || H.views[side].stream
+    ? `<div class="seg vseg ${side}">${Object.keys(LABEL[side]).filter(k => H.views[side][k]).map(k => `<button data-hv="${side}:${k}" class="${which[side] === k ? 'on' : ''}">${LABEL[side][k]}</button>`).join('')}</div>`
     : `<div class="vseg-none">${side === 'me' ? 'no suggested moves' : ''}</div>`;
   const side = (cls, t, score, V) => `<div class="h2h-side ${cls}">
       <div class="h2h-abbr">${esc(t.abbrev)}${cls === 'me' ? ' <span>you</span>' : ''}</div>
       <div class="h2h-name">${esc(t.name)} · ${rec(t)}</div>${formPills(t.id)}
       ${vseg(cls)}
       <div class="h2h-big">${n0(V.total)}</div>
-      <div class="h2h-sub">${live ? `${n0(score)} so far + ${n0(V.points)} to come` : 'projected'} · <b>${n1(V.starts)}</b> expected starts</div>
+      <div class="h2h-sub">${live ? `${n0(score)} so far + ${n0(V.points)} to come` : 'projected'} · ${made(cls) ? `${made(cls)} starts made, <b>${n1(V.starts)}</b> to come` : `<b>${n1(V.starts)}</b> expected starts`}</div>
       ${m[cls] && m[cls].live ? `<div class="h2h-live" data-tip="Today's starters already in their games: points so far, against what they were projected at tip-off">today <b>${n0(m[cls].live.today)}</b>${m[cls].live.left >= 0.5 ? ` +${n0(m[cls].live.left)} to come` : ''} · projected ${n0(m[cls].live.expected)}</div>` : ''}
       <div class="h2h-form" data-tip="The same expected starts at each player's points a game so far this season (2-3 games each: noisy). The projections blend that with preseason numbers.">at this season's pace <b>${n0(V.form)}</b></div></div>`;
-  const how = `${which.me === 'moves' ? (H.views.me.moves.carried ? 'your roster after this week\'s moves' : 'your suggested moves') : 'your lineup as is'}
+  const how = `${which.me === 'stream' ? 'your best streams' : which.me === 'moves' ? (H.views.me.moves.carried ? 'your roster after this week\'s moves' : 'your suggested moves') : 'your lineup as is'}
     vs ${which.them === 'moves' ? 'their best streams' : 'theirs as is'}`;
   const head = `<div class="h2h-top"><div class="h2h-kicker">Week ${m.period}${m.playoffs ? ' · playoffs' : ''} · ${esc(dayLabel(m.dates[0]))} – ${esc(dayLabel(m.dates[1]))}</div>${toggle}</div>
     <div class="h2h-board">${side('me', mine, m.me.score, A)}
@@ -656,8 +658,13 @@ function luCaption(W) {
   if (!W.as_is || !(W.acts || W.moves).length) return `Expected points from your best daily lineups: ${n0(V.points)} in all.`;
   const gain = W.points - W.as_is.points;
   return V.mine
-    ? `Your roster as it is now, best lineup each day: ${n0(V.points)} expected points. The suggested moves would make it ${n0(W.points)} (${signed(gain)}).`
-    : `With the suggested moves${W.moves.length ? ` (${W.moves.map(m => esc(P(m.id).name)).join(', ')})` : ''}: ${n0(V.points)} expected points, ${signed(gain)} over your roster as it is.`;
+    ? `No adds${backText(W)}, best lineup each day: ${n0(V.points)} expected points. The suggested moves would make it ${n0(W.points)} (${signed(gain)}).`
+    : `With the suggested moves${W.moves.length ? ` (${W.moves.map(m => esc(P(m.id).name)).join(', ')})` : ''}: ${n0(V.points)} expected points, ${signed(gain)} over making no adds.`;
+}
+// Who comes off IR even with no adds, and when ("My lineup" everywhere on the site).
+function backText(W) {
+  const back = (W.as_is && W.as_is.activate) || [];
+  return back.length ? `, just ${back.map(([day, pid, out]) => `${esc(P(pid).name)} off IR ${wkday(day)}${out ? ` for ${esc(P(out).name)}` : ''}`).join(', ')}` : '';
 }
 function dayCols(W) {
   return Charts.columns(weekLineups(W).lineups.map(x => ({
@@ -1531,24 +1538,35 @@ function weekTable() {
   const W = S.data.week_table, lg = S.data.league;
   if (!W || !W.weeks.length) return '';
   const now = S.data.calendar.week, mine = W.teams[String(me())] || [];
-  const tids = Object.keys(W.teams).sort((a, b) => W.teams[b][0].points - W.teams[a][0].points);
-  const best = W.weeks.map((_, i) => Math.max(...tids.map(t => W.teams[t][i].points)));
+  const has = mine[0] && mine[0].moves, moves = has && getItem('hq.wt') === 'moves', at = c => moves ? c.moves : c;
+  const tids = Object.keys(W.teams).sort((a, b) => at(W.teams[b][0]).points - at(W.teams[a][0]).points);
+  const best = W.weeks.map((_, i) => Math.max(...tids.map(t => at(W.teams[t][i]).points)));
+  const addsWk = t => {                        // adds a week over the finished weeks: who really streams
+    const done = Array.from({ length: now }, (_, i) => (t.adds || {})[String(i + 1)] || 0);
+    return done.length ? done.reduce((x, y) => x + y, 0) / done.length : null;
+  };
   const md = iso => isoDate(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const heads = W.weeks.map((w, i) => `<th class="r">Week ${w.period}${w.period === now + 1 ? ' <span class="muted">now</span>' : ''}<div class="muted small">${esc(md(w.dates[0]))} – ${esc(md(w.dates[1]))}</div></th>`).join('');
   const rows = tids.map(tid => {
     const t = lg.teams[tid];
     const cells = W.teams[tid].map((c, i) => {
-      const vsMe = c.opp === me(), per = c.starts ? c.points / c.starts : 0;
-      const tip = `${t.abbrev}, week ${c.period}: ${n0(c.points)} points from ${n1(c.starts)} expected starts (${n1(c.games)} games, ${n1(per)} a start)`
+      const v = at(c), vsMe = c.opp === me(), per = v.starts ? v.points / v.starts : 0, up = has ? c.moves.points - c.points : 0;
+      const plan = Number(tid) === me() && i === 0;
+      const tip = `${t.abbrev}, week ${c.period}${moves ? ` with best moves${c.moves.adds ? ` (${plural(c.moves.adds, 'more add')})` : ''}` : ''}: ${n0(v.points)} points from ${n1(v.starts)} starts${c.made ? ` (${c.made} made, ${n1(v.starts - c.made)} to come)` : ''}, ${n1(per)} a start`
+        + `${has ? `; ${moves ? `as it stands ${n0(c.points)}` : `with best moves ${n0(c.moves.points)}`}` : ''}`
         + `${c.score ? `; ${n0(c.score)} scored so far` : ''}${c.opp ? `; plays ${abbr(c.opp)}` : ''}`;
-      return `<td class="r wk-cell${vsMe ? ' vs-me' : ''}" data-tip="${esc(tip)}"><b class="${c.points >= best[i] ? 'pos' : ''}">${n0(c.points)}</b>
-        <span class="muted small">${n1(c.starts)} st</span><div class="muted small">${c.opp ? `v ${esc(abbr(c.opp))}` : ''}</div></td>`;
+      return `<td class="r wk-cell${vsMe ? ' vs-me' : ''}" data-tip="${esc(tip)}"><b class="${v.points >= best[i] ? 'pos' : ''}">${n0(v.points)}</b>
+        <span class="muted small">${n1(v.starts)} st</span><div class="muted small">${c.opp ? `v ${esc(abbr(c.opp))}` : ''}${moves ? ` · ${signed(up)}` : has && Number(tid) === me() && up >= 0.5 ? ` · <span class="wk-up">${n0(c.moves.points)} ${plan ? 'with your moves' : 'if you stream'}</span>` : ''}</div></td>`;
     }).join('');
-    return `<tr class="${Number(tid) === me() ? 'mine' : ''}"><td><b>${esc(t.abbrev)}</b> <span class="muted small">${esc(t.name)}</span></td>${cells}</tr>`;
+    const pace = addsWk(t);
+    return `<tr class="${Number(tid) === me() ? 'mine' : ''}"><td><b>${esc(t.abbrev)}</b> <span class="muted small">${esc(t.name)}</span>${pace == null ? '' : `<div class="muted small">${n1(pace)} adds a week</div>`}</td>${cells}</tr>`;
   }).join('');
-  return `<div class="panel"><h3>Week by week</h3><p class="cap">Each team's projected points and expected starts (games that fit its lineup) per matchup week,
-    rosters as they are today with no more moves, except players in IR activated on their projected return, into an open spot or in place of a teammate still Out (who goes to IR), else of the team's lowest-valued player. This week adds the points scored so far and the starts already made.
-    Outlined: the team you play that week. Hover a cell for games and points a start.</p>
+  const seg = has ? `<div class="seg small wt">${[['as_is', 'As they stand'], ['moves', 'With best moves']].map(([k, l]) => `<button data-wt="${k}" class="${moves === (k === 'moves') ? 'on' : ''}">${l}</button>`).join('')}</div>` : '';
+  const what = moves
+    ? `Each team streaming the best free agent every day that helps, on the adds it has left, in place of its lowest-valued player. You: this week's suggested moves (the Dashboard's number), then the same streaming estimate as everyone ("If I stream" there). Each team is worked out alone, so several count the same free agent: read it as a best case.`
+    : `No more adds. Players in IR come back when they're expected, into an open spot, or in place of a teammate still Out (who goes to IR), else of the team's lowest-valued player. The Dashboard's "My lineup" and "Their lineup" are the same numbers.`;
+  return `<div class="panel"><h3>Week by week</h3>${seg}<p class="cap">Projected points and starts (st) each matchup week; this week includes the points and starts already made. ${what}</p>
+    <p class="cap">Which is closer depends on the team: in weeks 2 to 9, teams adding 5 or more players a week finished nearest "With best moves", teams adding 2 or fewer nearest "As they stand". Outlined: the team you play that week.</p>
     <div class="scroll-x"><table class="tbl wk-tbl"><thead><tr><th>Team</th>${heads}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 function viewLeague() {
@@ -1776,7 +1794,7 @@ function boot() {
   });
   $('#fresh').addEventListener('click', freshDetails);
   $('#view').addEventListener('click', e => {
-    const t = e.target.closest('[data-sub],[data-wtab],[data-lu],[data-rtab],[data-ttab],[data-mkind],[data-pos],[data-who],[data-srange],[data-sper],[data-sview],[data-ssort],[data-pid],[data-goto],[data-dismiss],[data-unhide],[data-hw],[data-hd],[data-hv],#lock-now');
+    const t = e.target.closest('[data-sub],[data-wtab],[data-lu],[data-wt],[data-rtab],[data-ttab],[data-mkind],[data-pos],[data-who],[data-srange],[data-sper],[data-sview],[data-ssort],[data-pid],[data-goto],[data-dismiss],[data-unhide],[data-hw],[data-hd],[data-hv],#lock-now');
     if (!t) return;
     if (t.dataset.srange != null) { S.st.range = t.dataset.srange; saveStats(); render(); return; }
     if (t.dataset.sper != null) { S.st.per = t.dataset.sper; saveStats(); render(); return; }
@@ -1793,6 +1811,7 @@ function boot() {
     if (t.dataset.goto) { e.preventDefault(); go(t.dataset.goto); return; }
     if (t.id === 'lock-now') { e.preventDefault(); setItem('hq.key', null); S.key = null; showLock(''); return; }
     if (t.dataset.wtab != null) { S.wtab = t.dataset.wtab; render(); return; }
+    if (t.dataset.wt) { setItem('hq.wt', t.dataset.wt); render(); return; }
     if (t.dataset.lu != null) { S.lu = t.dataset.lu; setItem('hq.lu', S.lu); render(); return; }
     if (t.dataset.rtab != null) { S.rtab = t.dataset.rtab; setItem('hq.rtab', S.rtab); render(); return; }
     if (t.dataset.sub) { const [k, v] = t.dataset.sub.split(':'); S[k] = v; setItem('hq.' + k, v); render(); return; }

@@ -543,7 +543,7 @@ def build(cookies=None, now=None, verbose=True, with_news=True):
     if match and match.get("them"):    # this week's finished days: what each side's starters scored and were expected to
         match["past"] = {"me": past.get(me, []), "them": past.get(opp, [])}
     last = last_matchup(cookies, league, players, me, calendar, problems)
-    week_table = advice.week_outlook(league, players, calendar, past)
+    week_table = advice.week_outlook(league, players, calendar, past, me=me, plan=plan, matches=(match, match_next))
     acts = advice.actions(league, players, me, calendar, ir, lineup, ups, stash_list, stream_list, waivers, plan, trades)
     report = advice.team_report(league, players, me, priors, calendar)
 
