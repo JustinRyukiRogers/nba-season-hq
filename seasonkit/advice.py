@@ -4,6 +4,7 @@ each one is, and how your players are doing against their projections.
 Everything here reads the normalized league and the valued players from build.py and returns
 plain data for the page. Nothing writes to ESPN.
 """
+import math
 from collections import defaultdict
 from datetime import datetime, timedelta
 from itertools import combinations
@@ -1717,6 +1718,11 @@ def live_today(league, players, tid, calendar):
             "expected": round(sum(r[6] for r in rows), 1), "rows": rows}
 
 
+# The site's win chance: a week's final margin lands about WIN_SPREAD * sqrt(both sides' projected points still to
+# play) from the morning forecast. Fitted 2026-12-21 on 48 matchups, 336 mornings (research/season_review/win_odds.py):
+# 3.08 to 3.31 leaving out each week in turn; favorites given 70-80% won 72%, 80-90% won 79%, 90-97% 78% (50
+# mornings, few matchups: a little sure of itself there), over 97% all 72.
+WIN_SPREAD = 3.2
 # Matchup calls. A margin within this share of their projected total is a toss-up. A guess, untested:
 # week 1 here was decided by 76 to 212 points on totals of 950 to 1250.
 H2H_CLOSE = 0.10
@@ -1888,6 +1894,13 @@ def week_left(match):
     return min(1.0, sum(x.get("remaining") or 0.0 for x in sides) / total) if total and not match.get("ahead") else 1.0
 
 
+def win_chance(margin, left):
+    """The chance a projected margin holds up with `left` points still to play, both sides together (WIN_SPREAD)."""
+    if left < 1:
+        return 1.0 if margin > 0 else 0.0 if margin < 0 else 0.5
+    return 0.5 * (1 + math.erf(margin / (WIN_SPREAD * left ** 0.5) / 2 ** 0.5))
+
+
 def h2h_calls(players, match, h, calendar, me_pts, them_pts, planned, plan=None):
     """The calls a matchup suggests, each with an urgency (URGENCY), a deadline when there is one and
     the reason. Judgment on top of the numbers: the toss-up band (H2H_CLOSE) is a guess."""
@@ -1906,9 +1919,11 @@ def h2h_calls(players, match, h, calendar, me_pts, them_pts, planned, plan=None)
                       "why": "You trail by %d %s, beyond the toss-up band (%d). Safe streams won't close it; "
                              "upside adds (the hunches) might, and they hold value if they hit." % (-margin, what, band)})
     else:
-        calls.append({"urgency": "soon", "title": "Toss-up: every start counts %s" % days_word,
-                      "why": "The margin %s is %+d, inside the toss-up band (±%d) once their streaming (up to %d) is counted. "
-                             "Make each planned add before its tip-off and recheck injury news before each lock." % (what, margin, band, reach)})
+        p = win_chance(margin, sum((match.get(k) or {}).get("remaining", 0.0) for k in ("me", "them")))
+        word = "Toss-up" if 0.35 <= p <= 0.65 else "Favored, not safe" if p > 0.5 else "Behind, within reach"
+        calls.append({"urgency": "soon", "title": "%s: every start counts %s" % (word, days_word),
+                      "why": "The margin %s is %+d, about %d%% to win, and inside the band where the week is still open (±%d) once their streaming (up to %d) is counted. "
+                             "Make each planned add before its tip-off and recheck injury news before each lock." % (what, margin, round(100 * p), band, reach)})
     # the same rosters at this season's points a game so far: a slow start the projections still discount
     mine_v = h["views"]["me"].get("moves") or h["views"]["me"]["as_is"]
     form = mine_v["form"] - h["views"]["them"]["as_is"]["form"]

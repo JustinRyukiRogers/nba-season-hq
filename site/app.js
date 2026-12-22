@@ -62,6 +62,10 @@ function windowLabel(a) {
   if (a.from && a.by && a.from > Date.now() / 1000) return ' · ' + whenLabel(a.from) + ' – ' + whenLabel(a.by);
   return a.by ? ' · by ' + whenLabel(a.by) : '';
 }
+function windowLine(a) {
+  const w = windowLabel(a).replace(/^ · /, '');
+  return w ? `<div class="mwin">${esc(cap(w))}</div>` : '';
+}
 // every planned move in the order to make them, grouped by window
 function timelinePanel(W) {
   const T = (W && W.timeline) || [];
@@ -172,8 +176,8 @@ function row(p, nums, opts = {}) {
   const tk = takesFor([p.id])[0];
   const badge = (opts.badge || '') + (isNew(p) ? ' <span class="chip new" title="News since you last looked">NEW</span>' : '')
     + (tk ? ` <span class="chip take ${tk.stance}" title="Analyst take (${STANCE[tk.stance]}): ${esc(clip(tk.text, 160))}">TAKE</span>` : '');
-  const left = `<div class="who"><div class="nm">${opts.prefix || ''}${esc(p.name)} ${statusChip(p)} ${faChip(p)}${badge}</div>`
-    + `<div class="meta">${opts.meta || meta(p)}</div></div>`;
+  const left = `<div class="who faced">${face(p.id, 'm')}<div class="who-t"><div class="nm">${opts.prefix || ''}${esc(p.name)} ${statusChip(p)} ${faChip(p)}${badge}</div>`
+    + `<div class="meta">${opts.meta || meta(p)}</div></div></div>`;
   const right = `<div class="nums">${nums.map(([label, value, c, optional]) =>
     `<div class="num${optional ? ' opt' : ''}"><b class="${c || ''}">${value}</b><span>${label}</span></div>`).join('')}</div>`;
   return `<div class="${cls}" data-pid="${p.id}">${left}${right}${opts.note ? `<div class="note">${opts.note}</div>` : ''}</div>`;
@@ -206,6 +210,14 @@ function render() {
   }
   $('#view').classList.toggle('wide', S.tab === 'home' || (S.tab === 'players' && S.ptab === 'stats'));
   $('#view').innerHTML = PAGES[S.tab]();
+  if (S.shown !== S.tab) {      // the panels slide in when a page opens, not on every refresh
+    S.shown = S.tab;
+    $('#view').classList.remove('enter');
+    void $('#view').offsetWidth;
+    $('#view').classList.add('enter');
+  }
+  const w = S.tab === 'home' && h2hWhich();
+  if (w && w.final && w.me.score > w.them.score) celebrate(w.period);
 }
 
 // The data status in the header: when ESPN was last pulled and when the next pull is due. The refresh
@@ -246,8 +258,8 @@ async function freshDetails() {
 // ----- pages: a dashboard, then a detail page per area with its own sub-views -----
 const PAGES = {
   home: () => viewDashboard(),
-  team: () => subnav('rtab', [['values', 'Values'], ['vs', 'Actual vs projected'], ['inj', 'Injuries'], ['news', 'News']])
-    + ({ values: viewValues, vs: viewVsProjection, inj: viewMyInjuries, news: viewTeamNews }[S.rtab] || viewValues)(),
+  team: () => subnav('rtab', [['values', 'Values'], ['form', 'Form'], ['vs', 'Actual vs projected'], ['inj', 'Injuries'], ['news', 'News']])
+    + ({ values: viewValues, form: viewForm, vs: viewVsProjection, inj: viewMyInjuries, news: viewTeamNews }[S.rtab] || viewValues)(),
   week: () => viewWeekPage(),
   players: () => subnav('ptab', [['adds', 'Waivers'], ['stats', 'Stats']]) + (S.ptab === 'stats' ? viewStats() : viewWaivers()),
   trades: () => viewTrades(),
@@ -275,7 +287,7 @@ function viewDashboard() {
   const top = [];
   if (d.problems && d.problems.length) top.push(`<div class="banner warn small">${d.problems.map(esc).join('<br>')}</div>`);
   if (cal.today < cal.start) top.push(`<div class="banner">The season starts <b>${dayLabel(cal.start)}</b>. Lineup checks begin that day.</div>`);
-  top.push(h2hHero(), statRow());
+  top.push(nextUp(), h2hHero(), statRow());
   if (S.changes.length) {
     left.push(`<div class="panel"><h3>Since you last looked <span class="sub">${S.prev ? 'data from ' + esc(whenLabel(S.prev.at)) : ''}</span></h3>`
       + S.changes.map(c => `<div class="small">${c}</div>`).join('') + '</div>');
@@ -294,7 +306,7 @@ function viewDashboard() {
     for (const t of takes) left.push(`<details class="card take-sum"><summary><span class="tk ${t.stance}">${STANCE[t.stance]}</span> <b>${esc(t.on || P(t.pids[0]).name)}</b>
       <span class="muted small">until ${esc(dayShort(t.until))}</span></summary><div class="who" style="margin-top:8px">${t.pids.map(id => pill(id)).join(' ')}</div>${takeBlock(t)}</details>`);
   }
-  right.push(nextDayPanel(), weekPanel(), movesPanel(), vsPanel(), standingsPanel());
+  right.push(seasonPanel(), rollingPanel(), nextDayPanel(), weekPanel(), movesPanel(), standingsPanel());
   return top.join('') + `<div class="dash"><div>${left.join('')}</div><div>${right.join('')}</div></div>`;
 }
 
@@ -360,7 +372,7 @@ function h2hLastHero(m) {
     <div class="h2h-tug"><i class="me" style="width:${share.toFixed(1)}%"></i><i class="them"></i><b style="left:50%"></b></div>
     <div class="h2h-days" role="tablist" aria-label="Days">${strip}</div>
     <p class="cap h2h-days-cap">Last week stays here until the end of the new week's first day. The line marks what each side's starters who played were expected to score.</p>
-    <div class="h2h-body"><div>${h2hPastDay(m, past.find(([a]) => a.date === S.hd))}</div><div></div></div></section>`;
+    <div class="h2h-body"><div>${h2hPastDay(m, past.find(([a]) => a.date === S.hd))}</div><div>${raceChart(m, { lineups: [] }, { lineups: [] })}${bestGames(m)}</div></div></section>`;
 }
 function h2hHero() {
   const m = h2hWhich();
@@ -369,8 +381,8 @@ function h2hHero() {
   const d = S.data, H = m.h2h, opp = team(m.opp), mine = team(me());
   const which = h2hViews(H), A = H.views.me[which.me], B = H.views.them[which.them];
   const rec = t => t.record ? `${t.record.w}–${t.record.l}${t.record.t ? '–' + t.record.t : ''}` : '';
-  const margin = A.total - B.total, total = Math.max(1, A.total + B.total);
-  const share = 100 * A.total / total;
+  const margin = A.total - B.total, win = winChance(margin, A.points + B.points);
+  const chanceTip = `${pct(win)} to win: the ${n0(Math.abs(margin))}-point projected ${margin >= 0 ? 'lead' : 'deficit'} against how far final margins landed from forecasts like this in weeks 2 to 9. Then, favorites given 75% won 72%, and those given 86% won 79%.`;
   const live = !m.ahead && (m.me.score || m.them.score);
   const toggle = h2hToggle(m);
   const LABEL = { me: ['My lineup', 'Suggested moves'], them: ['Their lineup', 'If they stream'] };
@@ -379,7 +391,7 @@ function h2hHero() {
     : `<div class="vseg-none">${side === 'me' ? 'no suggested moves' : ''}</div>`;
   const side = (cls, t, score, V) => `<div class="h2h-side ${cls}">
       <div class="h2h-abbr">${esc(t.abbrev)}${cls === 'me' ? ' <span>you</span>' : ''}</div>
-      <div class="h2h-name">${esc(t.name)} · ${rec(t)}</div>
+      <div class="h2h-name">${esc(t.name)} · ${rec(t)}</div>${formPills(t.id)}
       ${vseg(cls)}
       <div class="h2h-big">${n0(V.total)}</div>
       <div class="h2h-sub">${live ? `${n0(score)} so far + ${n0(V.points)} to come` : 'projected'} · <b>${n1(V.starts)}</b> expected starts</div>
@@ -389,13 +401,12 @@ function h2hHero() {
     vs ${which.them === 'moves' ? 'their best streams' : 'theirs as is'}`;
   const head = `<div class="h2h-top"><div class="h2h-kicker">Week ${m.period}${m.playoffs ? ' · playoffs' : ''} · ${esc(dayLabel(m.dates[0]))} – ${esc(dayLabel(m.dates[1]))}</div>${toggle}</div>
     <div class="h2h-board">${side('me', mine, m.me.score, A)}
-      <div class="h2h-mid"><div class="h2h-margin ${margin >= 0 ? 'up' : 'down'}">${margin >= 0 ? 'Up' : 'Down'} ${n0(Math.abs(margin))}</div>
-        <div class="h2h-mcap">${how}</div>
-        <div class="h2h-mcap">${(A.form - B.form) >= 0 ? 'up' : 'down'} ${n0(Math.abs(A.form - B.form))} at this season's pace</div>
-        <div class="h2h-starts" data-tip="Expected starts over the days left: you ${n1(A.starts)}, ${esc(opp.abbrev)} ${n1(B.starts)}">starts <b class="me">${n1(A.starts)}</b> v <b class="them">${n1(B.starts)}</b></div></div>
+      <div class="h2h-mid" data-tip="${esc(chanceTip)}"><div class="h2h-chance ${win >= 0.5 ? 'up' : 'down'}">${pct(win)}</div><div class="h2h-cl">to win</div>
+        <div class="h2h-margin ${margin >= 0 ? 'up' : 'down'}">${margin >= 0 ? 'Up' : 'Down'} ${n0(Math.abs(margin))}</div>
+        <div class="h2h-mcap">${how}</div></div>
       ${side('them', opp, m.them.score, B)}</div>
-    <div class="h2h-tug" data-tip="Share of the projected points: you ${n0(A.total)}, ${esc(opp.abbrev)} ${n0(B.total)}">
-      <i class="me" style="width:${share.toFixed(1)}%"></i><i class="them"></i><b style="left:50%"></b></div>`;
+    <div class="h2h-tug" data-tip="${esc(chanceTip)}">
+      <i class="me" style="width:${(100 * win).toFixed(1)}%"></i><i class="them"></i><b style="left:50%"></b></div>`;
 
   // day strip: mirrored bars, you up in blue, them down in red
   const days = A.lineups.map((a, i) => [a, B.lineups[i]]);
@@ -434,7 +445,7 @@ function h2hHero() {
     <div class="h2h-days" role="tablist" aria-label="Days">${strip}</div>
     ${past.length ? '<p class="cap h2h-days-cap">Finished days show what each lineup scored; the line marks what the starters who played were expected to score, and below, each side against that.</p>' : ''}
     <div class="h2h-body"><div>${past.some(([a]) => a.date === S.hd) ? h2hPastDay(m, past.find(([a]) => a.date === S.hd)) : h2hFaceoff(m, days.find(([a]) => a.date === S.hd), A, B)}</div>
-      <div>${h2hCalls(m)}${h2hMoves(m)}</div></div>
+      <div>${raceChart(m, A, B)}${h2hCalls(m)}${h2hMoves(m)}</div></div>
     ${h2hCarry(m, A, B)}</section>`;
 }
 // A finished day: the lineups each side started, slot by slot, what each starter scored against what he
@@ -445,7 +456,7 @@ function h2hPastDay(m, pair) {
   const cell = (r, side) => {
     if (!r || !r[1]) return `<div class="fo-cell ${side} empty">${r && !r[1] ? 'not in the player pool' : 'empty'}</div>`;
     const [, pid, exp, act, game, played] = r, p = P(pid), off = act - exp;
-    return `<div class="fo-cell ${side}" data-pid="${pid}"><div class="fo-nm">${esc(p.name)}</div>
+    return `<div class="fo-cell ${side}" data-pid="${pid}">${face(pid, 'm')}<div class="fo-nm">${esc(p.name)}</div>
       <div class="fo-meta">${esc(p.team)} · ${played ? `expected ${n1(exp)}` : game ? 'did not play' : 'no game'}</div>
       <div class="fo-pts">${played ? `${n0(act)} <small class="${off >= 0.5 ? 'pos' : off <= -0.5 ? 'neg' : 'muted'}">${signed(off)}</small>` : '<span class="muted">–</span>'}</div></div>`;
   };
@@ -487,7 +498,7 @@ function h2hFaceoff(m, pair, A, B) {
     const shown = l ? `${n0(l[2])}${l[7] >= 0.5 ? `<small class="fo-left" title="About ${n0(l[7])} more expected from the rest of his game">+${n0(l[7])}</small>` : ''}`
       : locked ? '<span class="muted">live</span>' : n1(pts);
     const vs = l && l[6] ? ` <span class="${l[2] + l[7] >= l[6] ? 'pos' : 'down'}" title="Projected at tip-off">/ ${n0(l[6])}</span>` : '';
-    return `<div class="fo-cell ${side}${l ? ' live' : ''}" data-pid="${pid}"><div class="fo-nm">${esc(p.name)} ${statusChip(p)}${odds}</div>
+    return `<div class="fo-cell ${side}${l ? ' live' : ''}" data-pid="${pid}">${face(pid, 'm')}<div class="fo-nm">${esc(p.name)} ${statusChip(p)}${odds}</div>
       <div class="fo-meta">${esc(p.team)} · ${l ? liveMeta(l) + vs : locked ? 'locked in' : game(pid, a.date)}</div>
       <div class="fo-pts">${shown}</div></div>`;
   };
@@ -524,20 +535,22 @@ function h2hCalls(m) {
   const acts = (!m.ahead || (W && W.next_week)) ? visibleActs().filter(a => kinds.has(a.kind)) : [];
   const item = c => {
     const u = urgencyOf(c);
-    return `<details class="call ${u}"><summary><span class="urg ${u}">${URGENCY[u]}${esc(windowLabel(c))}</span>${esc(c.title)}</summary>
+    return `<details class="call ${u}"><summary><span class="urg ${u}">${URGENCY[u]}</span>${esc(c.title)}${windowLine(c)}</summary>
       ${c.detail ? `<div class="d">${esc(c.detail)}</div>` : ''}${c.why ? `<div class="d">${esc(c.why)}</div>` : ''}</details>`;
   };
   return `<div class="h2h-h">The calls</div>${acts.map(item).join('')}${m.h2h.calls.map(item).join('')}
-    <p class="cap">The toss-up band (10% of their total) is a judgment call, untested. "Reach" is the most they gain adding the best free agent every day.</p>`;
+    <p class="cap">The band where a week counts as open (10% of their total) is a judgment call; the win chance is measured. "Reach" is the most they gain adding the best free agent every day.</p>`;
 }
 function h2hMoves(m) {
   const H = m.h2h, opp = team(m.opp);
-  const rows = H.their_moves.map(f => {
+  const all = H.their_moves.map(f => {
     const ins = f.got.map(id => `<span class="mv in" data-pid="${id}">+ ${esc(P(id) ? P(id).name : id)}</span>`).join('');
     const outs = f.gave.map(id => `<span class="mv out" data-pid="${id}">− ${esc(P(id) ? P(id).name : id)}</span>`).join('');
     const g = f.per_week != null ? `<span class="${f.per_week >= 0 ? 'pos' : 'neg'}" title="Change in their simulated lineup points a week, rest of season">${signed(f.per_week)}/wk</span>` : '';
     return `<div class="tl"><span class="tl-when">${esc(whenLabel(f.at))}<br><span class="muted">${esc(f.kind)}</span></span><span class="tl-what">${ins}${outs}</span>${g}</div>`;
-  }).join('');
+  });
+  const KEEP = 3;
+  const rows = all.slice(0, KEEP).join('') + (all.length > KEEP ? `<details class="more"><summary>${plural(all.length - KEEP, 'earlier move')}</summary>${all.slice(KEEP).join('')}</details>` : '');
   const left = s => H.left && H.left[s] != null ? `, ${H.left[s]} left` : '';
   return `<div class="h2h-h">${esc(opp.abbrev)}'s recent moves <span class="muted">· ${plural(H.adds.them, 'add')} this week${left('them')} (you ${H.adds.me}${left('me')})</span></div>
     ${rows || '<p class="muted small">No moves in the last 10 days.</p>'}
@@ -553,7 +566,7 @@ function h2hCarry(m, A, B) {
     if (!r) return `<div class="cy ${side}"></div>`;
     const [pid, starts, pts, games] = r, p = P(pid);
     return `<div class="cy ${side}" data-pid="${pid}" data-tip="${esc(p.name)}: ${n0(pts)} expected points from ${n1(starts)} starts (${games} games)">
-      <span class="cy-nm">${esc(p.name)} ${statusChip(p)}</span><span class="cy-v">${n0(pts)}</span>
+      <span class="cy-nm">${face(pid, 's')}${esc(p.name)} ${statusChip(p)}</span><span class="cy-v">${n0(pts)}</span>
       <span class="cy-track"><i style="width:${(100 * pts / top).toFixed(1)}%"></i></span></div>`;
   };
   let rows = '';
@@ -576,15 +589,15 @@ function statRow() {
   if (L && L.state === 'season') {
     tiles.push(stat('week', "Today's lineup", L.gain >= 0.5 ? `${signed1(L.gain)} to gain` : 'Set', `${plural(L.with_games, 'player')} with a game`, L.gain >= 0.5 ? 'neg' : ''));
   }
-  const mv = W && W.moves && W.moves[0];
-  tiles.push(stat('week', W && W.next_week ? 'Next move (next week)' : 'Next move',
-    mv ? `Add ${esc(P(mv.id).name.split(' ').slice(-1)[0])}` : 'None',
-    mv ? `${esc(dayShort(mv.day))}, ${mv.drop ? 'drop ' + esc(P(mv.drop).name) : 'into the open spot'}` : 'no add worth making'));
+  const star = weekStar();
+  if (star) tiles.unshift(`<button class="stat star" data-pid="${star.id}">${face(star.id, 'l')}<div><div class="k">Best game ${star.when}</div>
+    <div class="v">${esc(lastName(P(star.id)))} ${n0(star.pts)}</div><div class="s">${esc(dayLabel(star.day))}${star.live ? ', still playing' : ''}</div></div></button>`);
+  if (!((W && W.timeline) || []).length) tiles.push(stat('week', W && W.next_week ? 'Next move (next week)' : 'Next move', 'None', 'no move worth making'));   // else the strip on top has it
   const up = U && U.list[0];
   tiles.push(stat('players:adds', 'Best season-long add', up ? signed(up.gain) : '–', up ? esc(P(up.id).name) + (U.open ? ', no drop' : ' over ' + esc(P(U.drop).name)) : 'none beats your roster'));
   const mine = myRoster().map(e => P(e.id)).filter(Boolean);
   const out = mine.filter(p => p.status === 'OUT'), dtd = mine.filter(p => p.status === 'DAY_TO_DAY');
-  tiles.push(stat('team:inj', 'Your injuries', `${out.length} out · ${dtd.length} DTD`, [...out, ...dtd].map(p => esc(p.name.split(' ').slice(-1)[0])).join(', ') || 'everyone healthy'));
+  tiles.push(stat('team:inj', 'Your injuries', `${out.length} out · ${dtd.length} DTD`, [...out, ...dtd].map(p => esc(lastName(p))).join(', ') || 'everyone healthy'));
   if (M) {
     const recent = M.list.filter(t => t.at >= Date.now() / 1000 - 3 * 86400);
     const trades = M.list.filter(t => t.kind === 'trade').length;
@@ -816,9 +829,9 @@ function actionCard(a) {
   for (const id of a.sit || []) pills.push(pill(id, 'bench'));
   for (const id of a.give || []) pills.push(pill(id, 'give'));
   for (const id of a.get || []) pills.push(pill(id, 'get'));
-  const chip = `<span class="urg ${u}">${URGENCY[u]}${esc(windowLabel(a))}</span>`;
+  const chip = `<span class="urg ${u}">${URGENCY[u]}</span>`;
   const x = `<button class="dismiss" data-dismiss="${esc(actKey(a))}" title="Done or not doing it: hide until tomorrow" aria-label="Hide until tomorrow">×</button>`;
-  return `<div class="card act ${u}">${x}<div class="t">${chip}${esc(a.title)}</div>`
+  return `<div class="card act ${u}">${x}<div class="t">${chip}${esc(a.title)}</div>${windowLine(a)}`
     + (a.detail ? `<div class="d">${esc(a.detail)}</div>` : '')
     + (a.steps && a.steps.length ? `<ol class="steps">${a.steps.map(x => `<li>${esc(x)}</li>`).join('')}</ol>` : '')
     + (pills.length ? `<div class="who">${pills.join('')}</div>` : '')
@@ -829,7 +842,7 @@ function actionCard(a) {
 function pill(id, label) {
   const p = P(id);
   if (!p) return '';
-  return `<span class="pill" data-pid="${p.id}">${label ? `<span class="lbl">${esc(label)}</span>` : ''}${esc(p.name)} ${statusChip(p)}</span>`;
+  return `<span class="pill" data-pid="${p.id}">${face(p.id, 's')}${label ? `<span class="lbl">${esc(label)}</span>` : ''}${esc(p.name)} ${statusChip(p)}</span>`;
 }
 
 // ---------- analyst takes: judgment calls shown beside the numbers (data/takes.json), never part of them ----------
@@ -1554,7 +1567,7 @@ function viewLeague() {
     return `<tr class="${t.team === me() ? 'mine' : ''}"><td class="muted">${esc(whenLabel(t.at))}</td><td><b>${esc(abbr(t.team))}</b> ${what.join('; ')}</td></tr>`;
   }).join('');
   const strength = standingsRows();
-  return `${weekTable()}${strength.length ? `<div class="panel"><h3>Roster strength from here</h3><p class="cap">How many points a week each team should score from here if nobody makes another move (its best lineup every day, injuries counted, players in IR from their projected return, a teammate still Out making way before anyone is dropped): the Proj/wk column. Hover a bar for its record and points scored so far.</p>
+  return `${seasonPanel(true)}${weekTable()}${strength.length ? `<div class="panel"><h3>Roster strength from here</h3><p class="cap">How many points a week each team should score from here if nobody makes another move (its best lineup every day, injuries counted, players in IR from their projected return, a teammate still Out making way before anyone is dropped): the Proj/wk column. Hover a bar for its record and points scored so far.</p>
     ${Charts.hbars(strength, { labelWidth: 130 })}</div>` : ''}
     <h2>Standings</h2><div class="card scroll-x"><table class="tbl"><thead><tr><th>#</th><th>Team</th><th class="r">W-L</th><th class="r" title="Points for: fantasy points this team has scored this season">Scored</th><th class="r" title="Points against: fantasy points scored against this team">Allowed</th><th class="r" title="Points a week from each roster's best daily lineups over the rest of the season, as it stands">Proj/wk</th><th class="r">Waiver</th></tr></thead><tbody>${standings}</tbody></table></div>
     <p class="small muted"><b>Proj/wk</b>: points a week each roster's starters should score over the rest of the season if it is held as is (players in IR activated on their return; a teammate still Out makes way before anyone is dropped).</p>
@@ -1597,8 +1610,9 @@ function openPlayer(id) {
     ? `${n1(r.prior)} from the ${esc(r.prior_from)}, blended with ${p.stats.season ? n1(p.stats.season[2]) + ' over ' + plural(p.stats.season[0], 'game') : 'this season'} (${Math.round(100 * (1 - r.prior_weight))}% weight on this season)`
     : `${n1(r.prior)} from the ${esc(r.prior_from)} (no games yet this season)`;
   $('#drawer').innerHTML = `<button class="close" id="drawer-close" aria-label="Close">×</button>
-    <h3>${esc(p.name)} ${statusChip(p)}</h3>
-    <div class="muted">${esc(p.team)} · ${esc(p.pos.join('/'))} · ${esc(ownerLabel(p))}${p.owner ? '' : (p.fa === 'WAIVERS' && p.waiver_until ? ' · on waivers until ' + esc(whenLabel(p.waiver_until)) : ' · can be added now')} · ${n1(p.own)}% owned on ESPN</div>
+    <div class="dr-top" style="--tc:${TEAM_COLOR[p.team] || '#7d7d78'}">${face(p.id, 'xl')}<div><h3>${esc(p.name)} ${statusChip(p)}</h3>
+    <div class="muted">${esc(p.team)} · ${esc(p.pos.join('/'))} · ${esc(ownerLabel(p))}${p.owner ? '' : (p.fa === 'WAIVERS' && p.waiver_until ? ' · on waivers until ' + esc(whenLabel(p.waiver_until)) : ' · can be added now')} · ${n1(p.own)}% owned on ESPN</div></div></div>
+    ${gameBars(p.id)}
     ${p.note ? `<div class="banner small" style="margin-top:10px">${esc(p.note)}</div>` : ''}
     ${i || p.status !== 'ACTIVE' ? `<div class="sec"><div class="h">Injury</div><dl class="kv">
       <dt>ESPN tag</dt><dd>${esc(p.status.replace(/_/g, ' ').toLowerCase())}${p.status === 'OUT' ? ' (can go in an IR slot)' : ''}</dd>
@@ -1810,6 +1824,9 @@ function boot() {
     $('#lock-input').value = '';
     refresh(true);
   });
+  document.addEventListener('load', e => { const f = e.target.closest && e.target.closest('.face'); if (f) f.classList.add('ok'); }, true);
+  document.addEventListener('error', e => { if (e.target.closest && e.target.closest('.face')) e.target.remove(); }, true);   // no headshot: his initials stay
+  setInterval(tickClocks, 15 * 1000);
   refresh(true);
   // every minute: update the status; load new data every 5 minutes, or every minute once a pull is due
   let tick = 0;

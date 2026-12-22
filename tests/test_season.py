@@ -952,7 +952,9 @@ def test_h2h_calls():
     plan = {"moves": [{"kind": "add", "id": 2, "day": "2026-10-27", "by": 3600}]}
     titles = lambda calls: [c["title"] for c in calls]
     calls = advice.h2h_calls(players, {"ahead": 0}, h, cal, 1000.0, 1000.0, 1050.0, plan)
-    assert calls[0]["title"].startswith("Toss-up") and calls[0]["urgency"] == "soon"
+    assert calls[0]["title"].startswith("Favored") and calls[0]["urgency"] == "soon", "a lead the band still calls open is not a toss-up"
+    assert abs(advice.win_chance(0.0, 900.0) - 0.5) < 1e-9 and advice.win_chance(-5.0, 0.0) == 0.0
+    assert round(advice.win_chance(131.0, 2100.0), 2) == 0.81, "131 up with 2,100 still to play"
     assert any(t.startswith("Race: B") for t in titles(calls))             # their best stream is our planned add
     race = next(c for c in calls if c["title"].startswith("Race"))
     assert race["urgency"] == "now"                                          # its tip-off is within a day

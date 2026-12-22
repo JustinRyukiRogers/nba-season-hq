@@ -16,6 +16,12 @@ passphrase, which is `SITE_PASSPHRASE` in `.env`).
   and any deadline: **Do now** (it costs points or blocks you today), **Soon** (a deadline such as
   a waiver run, or others may get there first), **Optional** (a small gain, or no one is racing
   you), **FYI**. Then the matchup: score, projection from both sides' best daily lineups, starts left.
+- **Faces and pictures** (`site/visuals.js`): headshots come from ESPN's public image server, asked for by player id with
+  no referrer, with initials where there is none. The dashboard leads with the next move and its clock, then the matchup
+  with a **win chance**: the projected margin against how far final margins have landed from the forecast with that much left to
+  play (`advice.WIN_SPREAD`, measured in `research/season_review/win_odds.py`). The race is both sides' running total, and
+  the season panel is every team's score each week, with the record you would have playing everyone and what the
+  schedule has cost or given you. **My team > Form** has each player's last games against his average, and his floor and ceiling.
 - **Week**: the rest of the matchup week day by day, planned as a whole (`advice.chain_plan`): who goes to IR,
   who comes off it, and which free agent holds each of your two streaming spots (your two lowest-valued healthy
   players) on each day. "Your moves, in order" lists every one with **when to make it**: now, right after a day's first

@@ -577,7 +577,7 @@ def build(cookies=None, now=None, verbose=True, with_news=True):
                      "week": calendar.current_week()},
         "replacement": round(replacement, 2),
         "model": {"prior_games": model.PRIOR_GAMES, "dtd_play": model.DTD_PLAY, "upside_risk": model.UPSIDE_RISK, "priors_from": priors.get("board_generated"),
-                  "props_blend": advice.PROPS_BLEND},
+                  "props_blend": advice.PROPS_BLEND, "win_spread": advice.WIN_SPREAD},
         "lines": posted,
         "players": {str(pid): page_player(p, calendar) for pid, p in players.items()},
         "actions": acts, "lineup": lineup, "upgrades": ups, "stash": stash_list, "streams": stream_list,
