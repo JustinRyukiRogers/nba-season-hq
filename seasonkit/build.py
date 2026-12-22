@@ -511,6 +511,7 @@ def build(cookies=None, now=None, verbose=True, with_news=True):
                if stash_list["free_ir"] > 0 and stash_list["list"] else None)
     reserve = {"id": pending["player"], "drop": pending["drop"]} if pending and pending["urgency"] in ("now", "soon") else None
     plan = advice.week_plan(league, players, me, calendar, reserve, pick=sv)
+    advice.follow_plan(stream_list, plan)
     trades = advice.trade_ideas(league, players, me, calendar)
     try:
         league_moves = advice.league_moves(league, players, me, calendar, pull.league_moves(cookies))
@@ -522,7 +523,8 @@ def build(cookies=None, now=None, verbose=True, with_news=True):
             players[x]["name"] for x in league_moves["unmatched"]))
 
     # starts, not games: what each roster's best daily lineups get out of it, if it is held. Players in
-    # IR are activated on their projected return, in place of the lowest-valued player (advice.held).
+    # IR are activated on their projected return, an Out player making way for them before anyone is dropped
+    # (advice.held).
     for tid, t in league["teams"].items():
         ids, swaps = advice.held(league, players, int(tid))
         outlook, pts = advice.lineup_outlook(ids, players, league["starting"], calendar, swaps)
@@ -535,6 +537,7 @@ def build(cookies=None, now=None, verbose=True, with_news=True):
     match_next = advice.matchup(league, players, me, calendar, ahead=1)
     for mt in (match, match_next):   # the head-to-head: both lineups a day, their moves, the calls
         advice.h2h(league, players, me, calendar, mt, plan, league_moves, txs)
+    plan["timeline"] = advice.timeline(plan, players, calendar)     # after h2h: a race with the opponent moves a window
     opp = match["opp"] if match else None
     past = past_days(cookies, league, players, calendar, problems)
     if match and match.get("them"):    # this week's finished days: what each side's starters scored and were expected to
@@ -824,7 +827,7 @@ def summary(data):
         print("  note:", prob)
     print("\nactions:")
     for a in data["actions"]:
-        by = " (by %s)" % datetime.fromtimestamp(a["by"], model.ET).strftime("%a %-I:%M %p") if a.get("by") else ""
+        by = ": %s" % a["when"] if a.get("when") else " (by %s)" % datetime.fromtimestamp(a["by"], model.ET).strftime("%a %-I:%M %p") if a.get("by") else ""
         print("  [%s%s] %s" % (a["urgency"], by, a["title"]))
         if a.get("why"):
             print("      why: %s" % a["why"])
@@ -842,10 +845,11 @@ def summary(data):
     plan = data["plan"]
     if plan["days"]:
         print("\nweek plan: %.0f points from your lineups (%.0f without moves)" % (plan["points"], plan["points_now"]))
-        for m in plan["moves"]:
-            what = "IR stash" if m["kind"] == "stash" else "%+.0f this week" % m["gain"]
-            print("  %s: add %s, drop %s (%s)" % (m["day"], pl[str(m["id"])]["name"],
-                                                  pl[str(m["drop"])]["name"] if m["drop"] else "nobody: open spot", what))
+        for r in plan["timeline"]:
+            verb = {"to_ir": "move to IR", "activate": "activate from IR", "stash": "add and stash in IR", "add": "add"}[r["kind"]]
+            print("  [%s%s] %s %s%s, counts from %s%s" % (
+                r["label"], ", provisional" if r["provisional"] else "", verb, pl[str(r["id"])]["name"],
+                ", drop %s" % pl[str(r["drop"])]["name"] if r["drop"] else "", r["day"], " (%+.0f this week)" % r["gain"] if r["gain"] is not None else ""))
     if data["hunches"]["list"]:
         print("\nstreams on a hunch (%s; net vs the top stream):" % data["hunches"]["days"][0])
         for r in data["hunches"]["list"]:

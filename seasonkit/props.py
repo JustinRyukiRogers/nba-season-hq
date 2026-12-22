@@ -21,6 +21,7 @@ matchup), not minutes. advice.stream_view blends it into streams (PROPS_BLEND).
 """
 import json
 import math
+import urllib.error
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from statistics import NormalDist
@@ -91,6 +92,8 @@ def update(cache, games, now, problems):
     def fetch(g):
         try:
             return game_lines(g["id"])
+        except urllib.error.HTTPError as err:
+            return [] if err.code == 404 else None      # 404: not posted yet (they come the evening before)
         except Exception:
             return None
 

@@ -566,3 +566,11 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ranks b { font-size: 1.25em; }
 .ranks span { font-size: 0.8em; opacity: 0.75; }
 @media (max-width: 520px) { .ranks { grid-template-columns: repeat(2, 1fr); } }
+
+/* the week's moves in order, by window */
+.mvs .mvs-g { border-left: 3px solid var(--accent); padding: 2px 0 2px 12px; margin: 10px 0; }
+.mvs .mvs-g.prov { border-left-color: var(--line-strong); }
+.mvs .mvs-w { font-weight: 650; margin-bottom: 4px; }
+.mvs .mvs-m { margin: 4px 0; }
+.mvs .mvs-m summary { cursor: pointer; }
+.mvs .mvs-m > div { margin: 4px 0 6px; }

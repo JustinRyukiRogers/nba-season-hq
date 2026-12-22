@@ -16,11 +16,12 @@ passphrase, which is `SITE_PASSPHRASE` in `.env`).
   and any deadline: **Do now** (it costs points or blocks you today), **Soon** (a deadline such as
   a waiver run, or others may get there first), **Optional** (a small gain, or no one is racing
   you), **FYI**. Then the matchup: score, projection from both sides' best daily lineups, starts left.
-- **Week**: the rest of the matchup week day by day. The adds worth making and the deadline for
-  each (one a day, counting from that day's first tip-off). Your lowest-valued healthy player's
-  spot is a streaming spot, turned over most days to the free agent who adds most to that day's
-  lineup: in a season simulation on 2026-10-19 that beat holding Saddiq Bey by 15 to 47 points a
-  week in every case tried (a second streaming spot did not pay in the pessimistic case). Then each day's lineup with the roster
+- **Week**: the rest of the matchup week day by day, planned as a whole (`advice.chain_plan`): who goes to IR,
+  who comes off it, and which free agent holds each of your two streaming spots (your two lowest-valued healthy
+  players) on each day. "Your moves, in order" lists every one with **when to make it**: now, right after a day's first
+  tip-off (whoever is dropped keeps that night's game, and the move already counts for the next game day), in the
+  hour before the day's own first tip-off (its injury news is in), or before a waiver run. Moves counting from today
+  or tomorrow are firm, later ones provisional. Then each day's lineup with the roster
   you will have that day: who starts in which slot, who sits and how often he gets in when a
   starter sits, who has no game.
 - **Roster**: three views. *Values*: slot, status, next game, expected starts this week (of his
@@ -94,7 +95,8 @@ Actions > refresh and press "Enable workflow".
    an IR slot holds him. After a layoff of two weeks or more he is counted back for only part of
    the remaining games (the draft board's comeback factors: 90%, or 55% after two months).
    A day-to-day player gets a 60% chance at his next game. A healthy player gets 93% for the
-   coming week, then his preseason durability.
+   coming week, then his durability: the preseason games projection blended with the share of games he has
+   played since his first one (`model.share_so_far`, tested in `research/games_share.py`).
 3. Value: points above a waiver pickup over the rest of the season, the draft board's formula
    (playoff weeks 1.5x, a bust can be dropped). The replacement level is real here: the
    6th-best healthy free agent in this league.
@@ -112,16 +114,17 @@ Actions > refresh and press "Enable workflow".
 ### Not yet checked
 
 The blend weight, the 60% and 93% play chances and the stream thresholds are judgment, not
-fitted. ESPN's rules that matter, as read on 2026-10-16: 1 add a day, waivers 24 hours with a
-rolling order, lineups lock per game, only players tagged Out fit an IR slot, and a healthy
-player in IR blocks adds. Confirmed 2026-10-19: with a full roster ESPN asks for a drop before an Out player can be
-added, even with an IR slot free, so the stash advice drops the streaming spot (or uses an empty
-roster spot). An add made before the opener showed as 0 acquisitions on ESPN's counter, so the
-days before the opener seem not to count against the 1-add-a-day limit. Streams
-assume an add made after the day's first tip-off counts from the next day. The HOT/COLD and
-MIN flags are display rules of thumb, not fitted. The week plan is greedy (each day takes the
-best add left), and trade ideas lean entirely on the gap between the dashboard's numbers and
-ESPN's, which is untested in season.
+fitted. ESPN's rules that matter: adds are a weekly pool of one for each day of the matchup week with games, used on
+any days, several a day if you like, each charged to the week it counts in; adds, drops and IR moves lock at the
+day's first tip-off and then count from the next day; waivers take 24 hours with a rolling order; lineups lock
+per game; only players tagged Out fit an IR slot; and a player in IR whose Out tag has come off (the morning after
+his last missed game) makes ESPN refuse every add until he is activated. With a full roster ESPN asks for a drop
+before an Out player can be added, even with an IR slot free. The HOT/COLD and MIN flags are display rules of thumb, not
+fitted. Trade ideas lean entirely on the gap between the dashboard's numbers and ESPN's, which is untested in season.
+
+What has been tested on this season's real days (`research/season_review/`, private data): the week planner against
+the one before (`plan_replay.py`), and early against late adds (`add_timing_test.py`). One season, so differences of a few
+points are within noise; each script's docstring and the notes in `advice.py` give the standard errors.
 
 # The draft kit
 

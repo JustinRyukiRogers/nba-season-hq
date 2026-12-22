@@ -128,8 +128,11 @@ def test_ir_rules():
     players = {1: player(1, "DAY_TO_DAY"), 2: player(2, value=10.0), 3: player(3), 4: player(4, "OUT", out=True, back="2026-12-01", absent=20.0)}
     acts, free = advice.ir_actions(league_with([(1, "IR"), (2, "BE"), (3, "UT"), (4, "BE")]), players, 3)
     kinds = {a["kind"]: a for a in acts}
-    assert kinds["ir_blocked"]["player"] == 1 and kinds["ir_blocked"]["drop"] == 2, "a healthy player in IR blocks adds"
+    assert kinds["ir_blocked"]["player"] == 1 and kinds["ir_blocked"]["drop"] is None and "Move P4" in kinds["ir_blocked"]["detail"], \
+        "a healthy player in IR blocks adds; the Out player on the roster makes way for him: %s" % kinds["ir_blocked"]
     assert kinds["to_ir"]["player"] == 4 and free == 1
+    acts, _ = advice.ir_actions(league_with([(1, "IR"), (2, "BE"), (3, "UT")]), players, 3)
+    assert acts[0]["drop"] == 2, "nobody Out to move: the lowest-valued player is dropped"
 
     # IR full with Out players: the one due back soonest should give his slot up
     players = {1: player(1, "OUT", out=True, back="2026-11-03", absent=1.0), 2: player(2, "OUT", out=True, back="2027-01-01", absent=30.0),
@@ -432,7 +435,7 @@ def test_two_streaming_spots():
     players[1]["ros"]["value"] = 45.0 + advice.STREAM_MAX_SEASON_LOSS + 1
     assert not advice.week_plan(lg, players, 3, cal)["moves"], "both spots worth holding: no stream"
     assert advice.weakest(players, [{"id": 1}, {"id": 2}, {"id": 3}], exclude=advice.stream_spots(players, [1, 2, 3], n=advice.UPGRADE_SPOTS)) \
-        in (1, 2), "season-long adds still measure against the player above the lowest spot"
+        == 3, "season-long adds measure against the weakest player outside both streaming spots"
 
 
 def test_late_return():
@@ -446,6 +449,11 @@ def test_late_return():
     assert not model.late_return("LAC", 55.0, "draft board", 3, games, [start + timedelta(days=4)] + days[1:], cal), "on time"
     assert not model.late_return("LAC", 50.0, "last season", 3, games, days, cal), "the flat guess is no netted absence"
     assert not model.late_return("LAC", 55.0, "draft board", 3, games, None, cal), "no dates, no call"
+    tip = 1_000_000
+    live = types.SimpleNamespace(start=start, now=tip + 3600, by_team={"LAC": cal.by_team["LAC"] + [{"date": date(2027, 1, 20), "tip": tip}]})
+    assert model.late_return("LAC", 55.0, "draft board", 4, games, days, live), "his fourth game is on now: counted by ESPN, not logged yet"
+    live.now = tip + 5 * 3600
+    assert not model.late_return("LAC", 55.0, "draft board", 4, games, days, live), "hours later it should be there"
     fit = json.loads((ROOT / "data" / "priors.json").read_text())["calibration"]   # as build.py reads it (CI has no data/calibration.json)
     assert model.durability(fit, 55.0, [], after_layoff=True) > model.durability(fit, 55.0, []) + 0.2, \
         "back from the layoff, he is counted at the 72-game floor"
@@ -467,7 +475,7 @@ def _week_plan_and_move_days():
     assert (m["id"], m["drop"], m["day"]) == (9, 1, str(start + timedelta(days=1))), m
     assert m["spot"] and m["ros_cost"] == 0.0 and m["net"] == 50.0 and m["season"] == -5.0, \
         "a stream is judged on the week alone; the season change is shown, not counted: %s" % m
-    assert m["when"] and not m["when"]["wait"], "tomorrow's add has its window, early with nobody in doubt: %s" % m
+    assert m["when"]["slot"] == "early" and m["when"]["reason"] == "only", "tomorrow's add has its window; the only one worth making goes early: %s" % m
     players[2]["ros"]["value"] = 30.0     # now 2 holds the streaming spot: the stream drops him, never 1
     moved = advice.week_plan(lg, players, 3, cal)["moves"]
     assert all(x["drop"] == 2 for x in moved), "a stream only ever replaces the streaming spot: %s" % moved
@@ -498,17 +506,16 @@ def _week_plan_and_move_days():
     assert open_plan["moves"][0]["drop"] is None and open_plan["open"] == 1, \
         "an empty roster spot is the streaming spot: fill it before dropping anyone"
     lg["slots"] = {}
-    plan = advice.week_plan(lg, players, 3, cal, stash={"id": 7, "drop": 1})
+    players[7] = player(7, "OUT", team="MIA", owner=0, fa="FREEAGENT", value=200.0, fppg=35.0, out=True, back="2027-01-10")
+    plan = advice.week_plan(lg, players, 3, cal, stash={"id": 7})
     first, second = plan["moves"][:2]
-    assert first["kind"] == "stash" and first["day"] == str(start + timedelta(days=1)), "the stash takes the first add"
-    assert (second["id"], second["drop"], second["day"]) == (9, None, str(start + timedelta(days=2))), \
-        "streaming starts the next day, in the spot the stash freed: %s" % second
-    assert "when" not in second, "an add two days out gets its window the day before, once that day's news is in"
-    assert all(7 not in {r[1] for r in day["slots"]} for day in plan["lineups"]), "a stashed player sits in IR"
-    lg["teams"]["3"]["adds"] = {}                # all 4 left: one to spare
-    first, second = advice.week_plan(lg, players, 3, cal, stash={"id": 7, "drop": 1})["moves"][:2]
+    assert (first["kind"], first["day"], first["drop"]) == ("stash", str(start + timedelta(days=1)), 1), "the stash goes in at once: %s" % first
     assert (second["id"], second["drop"], second["day"]) == (9, None, first["day"]), \
-        "with an add to spare, the spot the stash frees is streamed the same day: %s" % second
+        "he is in IR the moment he is added, so the spot is streamed the same day: %s" % second
+    assert plan["stash_cost"] == advice.STREAM_MIN_GAIN, "all it takes from the week is an add: %s" % plan["stash_cost"]
+    assert all(7 not in {r[1] for r in day["slots"]} for day in plan["lineups"]), "a stashed player sits in IR"
+    assert [r["kind"] for r in advice.timeline(plan, players, cal)] == ["stash", "add"], "a free-agent stash has a window too, ahead of the add its spot takes"
+    del players[7]
     lg["teams"]["3"]["adds"] = {"1": 1}
     players[1]["ros"]["out"] = True
     assert advice.stream_spots(players, [1, 2]) == {2}, "an Out player goes to IR, not the streaming spot"
@@ -568,16 +575,17 @@ def test_weekly_add_pool():
     lg["teams"]["3"]["adds"] = {"1": 7}
     assert advice.move_days(lg, cal, 3) == [nxt + timedelta(days=i) for i in range(7)], \
         "the week's 7 used: the next add counts in next week's pool (made after Sunday's first tip-off)"
+    cal.by_team["BOS"] = [g for g in cal.by_team["BOS"] if g["date"] != mon + timedelta(days=3)]
+    assert advice.week_cap(lg, cal, 0) == 6, "a day without games adds nothing to the pool (Dec 24)"
     lg["teams"]["3"]["adds"] = {"1": 7, "2": 7}
     assert advice.move_days(lg, cal, 3) == [], "both pools used"
-    assert advice.adds_left(lg, cal, 5, 0) == 7, "each team has its own"
+    assert advice.adds_left(lg, cal, 5, 0) == 6, "each team has its own"
     assert advice.week_cap({"acq": {"limit": 2, "per_day": False}}, cal, 0) == 2, "a plain weekly limit"
     assert advice.week_cap({"acq": {"limit": -1, "per_day": True}}, cal, 0) is None, "no limit"
 
 
 def test_second_add_same_day():
-    """Both streaming spots can turn over the same day. The greedy plan does it only with an add to
-    spare after keeping one for each later day; the whole-week search whenever the week scores better."""
+    """Both streaming spots can turn over the same day when the week scores best that way."""
     start = date(2026, 11, 2)
     cal = FakeCal(start, 4, {"BOS": [0, 1, 2, 3], "LAL": [0], "NYK": [1, 2, 3], "MIA": [1, 2, 3]}, now=10_000 + 60)
     players = {3: player(3, team="BOS", value=900.0, fppg=40.0), 1: player(1, team="LAL", value=40.0, fppg=20.0),
@@ -590,26 +598,20 @@ def test_second_add_same_day():
     lg["starting"], lg["acq"], lg["slots"] = ["UT", "UT", "UT"], {"limit": 1.0, "per_day": True}, {}
     day = lambda i: str(start + timedelta(days=i))
     lg["teams"]["3"]["adds"] = {"1": 1}          # 3 left for 3 days
-    plan = advice.greedy_plan(lg, players, 3, cal)
-    assert [(m["id"], m["drop"], m["day"]) for m in plan["moves"]] == [(9, 1, day(1)), (8, 2, day(2))], \
-        "greedy, no add to spare: one a day: %s" % plan["moves"]
-    assert plan["adds"] == {"left": 3, "cap": 4, "used": 1, "next_week": False}, plan["adds"]
     both = advice.week_plan(lg, players, 3, cal)
-    assert both["planner"] == "chain" and [(m["id"], m["drop"], m["day"]) for m in both["moves"]] == [(9, 1, day(1)), (8, 2, day(1))], \
-        "the whole week scores better with both spots turned over on the first day: %s" % both["moves"]
-    assert both["points"] > plan["points"]
+    assert both["adds"] == {"left": 3, "cap": 4, "used": 1, "next_week": False}, both["adds"]
+    assert {(m["id"], m["day"]) for m in both["moves"]} == {(9, day(1)), (8, day(1))} and {m["drop"] for m in both["moves"]} == {1, 2}, both["moves"]
     act = advice.plan_action(lg, players, both, cal)
     assert "3 adds left this week" in act["why"] and "2 adds that day" in act["why"], act["why"]
-    lg["teams"]["3"]["adds"] = {}                # 4 left for 3 days: the greedy has one to spare
-    plan = advice.greedy_plan(lg, players, 3, cal)
-    assert [(m["id"], m["drop"], m["day"]) for m in plan["moves"]] == [(9, 1, day(1)), (8, 2, day(1))], \
-        "greedy, one to spare: both spots on the first day, neither add dropping the other: %s" % plan["moves"]
+    lg["teams"]["3"]["adds"] = {"1": 3}
+    one = advice.week_plan(lg, players, 3, cal)["moves"]
+    assert [(m["id"], m["day"]) for m in one] == [(9, day(1))], "one add left: the better one: %s" % one
 
 
 def test_chain_of_one_game_streams():
-    """The greedy plan judges an add as if he is kept to the week's end, so it will not cut a streamer
-    with a game left for a one-game pickup; the whole-week search sees the next day's pickup taking the
-    spot back (2026-12-01: Marshall's Friday game kept, Thursday to Sunday left empty)."""
+    """Judged as if he were kept to the week's end, each pickup alone loses P1's last game; the whole-week
+    search sees the next day's pickup taking the spot back (2026-12-01: Marshall's Friday game kept,
+    Thursday to Sunday left empty)."""
     start = date(2026, 11, 2)
     cal = FakeCal(start, 4, {"BOS": [0, 1, 2, 3], "LAL": [0, 3], "NYK": [1], "MIA": [2], "CHI": [3]}, now=10_000 + 60)
     players = {3: player(3, team="BOS", value=900.0, fppg=40.0), 4: player(4, team="BOS", value=800.0, fppg=35.0),
@@ -623,9 +625,7 @@ def test_chain_of_one_game_streams():
     lg["starting"], lg["acq"], lg["slots"] = ["UT", "UT", "UT"], {"limit": 1.0, "per_day": True}, {}
     lg["teams"]["3"]["adds"] = {}
     day = lambda i: str(start + timedelta(days=i))
-    assert not advice.greedy_plan(lg, players, 3, cal)["moves"], "each pickup alone loses P1's last game: no add"
     plan = advice.week_plan(lg, players, 3, cal)
-    assert plan["planner"] == "chain", plan.get("scores")
     assert [(m["id"], m["drop"], m["day"], m["until"]) for m in plan["moves"]] == \
         [(7, 1, day(1), day(1)), (8, 7, day(2), day(2)), (9, 8, day(3), day(3))], plan["moves"]
     assert plan["points"] == plan["points_now"] + 3 * 25.0 - 22.0, plan["points"]
@@ -651,16 +651,129 @@ def test_chain_times_an_ir_return():
     assert plan["points"] == plan["points_now"] + 35.0, plan["points"]
 
 
-def test_add_timing():
-    """When to add (the user, 2026-12-01): right after the previous day's first tip-off, or, waiting on
-    news of a starter in doubt whose minutes a free agent would take, in the hour before the day's."""
+def ir_week(entries, players, teams, days=5, now=None, adds=None, ir_slots=2):
+    """A week of 7 PM games from Monday Nov 30, on Monday morning: 3 starters' spots, `entries` on the roster."""
     mon = date(2026, 11, 30)
-    tue, wed, thu = (mon + timedelta(days=i) for i in (1, 2, 3))
-    cal = FakeCal(mon, 4, {"BOS": [0, 1, 2, 3], "MIA": [1, 2, 3], "LAL": [3]})
+    cal = FakeCal(mon, days, teams)
     for gs in cal.by_team.values():
         for g in gs:
             g["tip"] = _et(g["date"], 19)
-    cal.by_team["LAL"][0]["tip"] = _et(thu, 22, 30)      # Thursday's late game
+    cal.now = now or _et(mon, 9)
+    for p in players.values():
+        if not p["odds"]:
+            back = p["ros"]["back"]
+            p["odds"] = {str(g["date"]): 0.0 if p["ros"]["out"] and (not back or str(g["date"]) < back) else 1.0 for g in cal.by_team[p["team"]]}
+    lg = league_with(entries, ir_slots)
+    lg["starting"], lg["acq"], lg["slots"] = ["UT", "UT", "UT"], {"limit": 1.0, "per_day": True}, {}
+    lg["teams"]["3"]["adds"] = adds or {}
+    return lg, cal, lambda i: str(mon + timedelta(days=i))
+
+
+def test_out_player_makes_way():
+    """Dec 21: Queta off his Out tag in IR, Murphy tagged Out on the roster. Murphy goes to IR and Queta takes
+    his spot, nobody dropped; the plan until then dropped a player and scored worse than doing nothing."""
+    players = {3: player(3, team="BOS", value=900.0, fppg=40.0), 1: player(1, team="LAL", value=10.0, fppg=20.0),
+               6: player(6, "OUT", team="MIA", value=400.0, fppg=33.0, out=True, back="2026-12-03"),
+               5: player(5, "DAY_TO_DAY", team="NYK", value=150.0, fppg=27.0)}
+    lg, cal, day = ir_week([(3, "UT"), (1, "UT"), (6, "UT"), (5, "IR")], players,
+                           {"BOS": [0, 2, 4], "LAL": [0, 1, 2, 3, 4], "MIA": [0, 3], "NYK": [1, 2]})
+    assert advice.tag_lifts(players[6], cal) == cal.today + timedelta(days=1), "the morning after the last game he misses"
+    plan = advice.week_plan(lg, players, 3, cal)
+    assert [(a["id"], a["day"]) for a in plan["to_ir"]] == [(6, day(0))], plan["to_ir"]
+    assert (plan["activate"][0]["id"], plan["activate"][0]["drop"], plan["activate"][0]["day"]) == (5, None, day(0)), plan["activate"]
+    assert plan["points"] >= plan["points_now"], "never worse than no move"
+    acts, _ = advice.ir_actions(lg, players, 3)
+    blocked = next(a for a in acts if a["kind"] == "ir_blocked")
+    assert blocked["drop"] is None and "Move P6" in blocked["detail"], blocked
+    rows = advice.timeline(plan, players, cal)
+    assert [(r["kind"], r["id"]) for r in rows[:2]] == [("to_ir", 6), ("activate", 5)] and rows[0]["label"].startswith("Now, before Mon"), rows
+    cal.now = _et(cal.today, 18, 10)             # the late window is open: the order still holds
+    late = advice.week_plan(lg, players, 3, cal)
+    assert [(r["kind"], r["id"]) for r in advice.timeline(late, players, cal)[:2]] == [("to_ir", 6), ("activate", 5)], late["acts"]
+    cal.now = _et(cal.today, 9)
+    # the broader projections: the same rule when a roster is only held
+    ids, swaps = advice.held(lg, players, 3)
+    assert swaps[0] == (cal.today + timedelta(days=1), 5, 6), "P6 is still Out on P5's first day back, so he goes to IR: %s" % swaps
+    assert swaps[1][:2] == (cal.today + timedelta(days=3), 6) and swaps[1][2] == 1, "and comes back on his own return: %s" % swaps
+    assert advice.held_on(ids, swaps, cal.today + timedelta(days=2), players) == [3, 1, 5]
+    assert sorted(advice.held_on(ids, swaps, cal.today + timedelta(days=4), players)) == [3, 5, 6]
+
+
+def test_tag_coming_off_blocks_adds():
+    """An Out player in IR costs nothing until ESPN lifts his tag, the morning after his last missed game; then
+    every add is refused. An add for that day has to be made the evening before."""
+    players = {3: player(3, team="BOS", value=900.0, fppg=40.0), 1: player(1, team="LAL", value=10.0, fppg=5.0),
+               2: player(2, team="LAL", value=900.0, fppg=30.0),
+               6: player(6, "OUT", team="MIA", value=400.0, fppg=3.0, out=True, back="2026-12-03"),
+               9: player(9, team="NYK", owner=0, fa="FREEAGENT", value=10.0, fppg=25.0)}
+    lg, cal, day = ir_week([(3, "UT"), (1, "UT"), (2, "UT"), (6, "IR")], players,
+                           {"BOS": [0, 1, 2, 3, 4], "LAL": [0], "MIA": [0, 3], "NYK": [1]})
+    lifts = {6: cal.today + timedelta(days=1)}
+    assert advice.ir_blocks([6], lifts, cal.today, cal) is None
+    assert advice.ir_blocks([6], lifts, cal.today + timedelta(days=1), cal) == "early"
+    assert advice.ir_blocks([6], lifts, cal.today + timedelta(days=2), cal) == "blocked"
+    m = advice.week_plan(lg, players, 3, cal)["moves"][0]
+    assert (m["id"], m["day"], m["when"]["slot"], m["when"]["reason"]) == (9, day(1), "early", "ir") and "Out tag" in m["when"]["why"], m
+
+
+def test_claim_clears_overnight():
+    """The spot an IR stash claimed off waivers opens is there only once the claim has gone through: no add
+    the evening before can use it (Fox, Dec 21)."""
+    players = {3: player(3, team="BOS", value=900.0, fppg=40.0), 1: player(1, team="LAL", value=10.0, fppg=20.0),
+               2: player(2, team="BOS", value=800.0, fppg=30.0),
+               7: player(7, "OUT", team="MIA", owner=0, fa="WAIVERS", value=220.0, fppg=33.0, out=True, back="2027-01-06"),
+               9: player(9, team="NYK", owner=0, fa="FREEAGENT", value=10.0, fppg=25.0)}
+    lg, cal, day = ir_week([(3, "UT"), (1, "UT"), (2, "UT")], players, {"BOS": [0, 1, 2, 3, 4], "LAL": [0], "MIA": [], "NYK": [1, 2]})
+    players[7]["waiver_until"] = _et(cal.today + timedelta(days=1), 3)
+    plan = advice.week_plan(lg, players, 3, cal, stash={"id": 7})
+    stash, add = plan["moves"]
+    assert (stash["kind"], stash["day"], stash["when"]["slot"]) == ("stash", day(1), "claim"), stash
+    assert (add["id"], add["drop"], add["when"]["slot"], add["when"]["reason"]) == (9, None, "late", "claim"), add
+    # a streamer worth keeping until Friday does not push the claim back: it clears on its own day or not at all
+    players[1]["odds"] = {day(i): 1.0 for i in (0, 1, 2)}
+    cal.by_team["LAL"] = [dict(cal.by_team["LAL"][0], date=cal.today + timedelta(days=i), tip=_et(cal.today + timedelta(days=i), 19)) for i in (0, 1, 2)]
+    players[1]["ros"]["fppg"] = 35.0
+    again = advice.week_plan(lg, players, 3, cal, stash={"id": 7})
+    assert [(m["kind"], m["day"]) for m in again["moves"] if m["kind"] == "stash"] == [("stash", day(1))] and again["stash_cost"] > 5.0, \
+        "it costs the week more, and says so: %s" % again["moves"]
+    label = advice.when_label(stash["when"], stash["day"], cal)
+    assert label == "Claim now, before Tue Dec 1, 3:00 AM ET", label
+
+
+def test_stash_drops_the_least_season_value():
+    """Dec 21: the plan dropped Reed (about 100 of season value) for Fox to save a few points this week, with Bassey (36) there."""
+    players = {3: player(3, team="BOS", value=900.0, fppg=40.0), 1: player(1, team="LAL", value=36.0, fppg=27.0),
+               2: player(2, team="LAL", value=95.0, fppg=20.0),
+               7: player(7, "OUT", team="MIA", owner=0, fa="FREEAGENT", value=220.0, fppg=33.0, out=True, back="2027-01-06")}
+    lg, cal, day = ir_week([(3, "UT"), (1, "UT"), (2, "UT")], players, {"BOS": [0, 1, 2], "LAL": [0, 1, 2], "MIA": []})
+    stash = advice.week_plan(lg, players, 3, cal, stash={"id": 7})["moves"][0]
+    assert (stash["kind"], stash["drop"]) == ("stash", 1), "the cheaper one over the season goes, though he scores more this week: %s" % stash
+    # and neither an add nor an IR return that day uses him up first, leaving the better one for the claim
+    # (Bassey went for Murphy or Kenrich Williams, then Reed for Fox): Fox goes to IR and Murphy takes his spot
+    players[2]["ros"]["value"] = 120.0
+    players[7].update(fa="WAIVERS", waiver_until=_et(cal.today + timedelta(days=1), 3))
+    players[6] = player(6, "OUT", team="NYK", value=400.0, fppg=33.0, out=True, back="2026-12-02")
+    players[9] = player(9, team="NYK", owner=0, fa="FREEAGENT", value=10.0, fppg=30.0)
+    lg, cal, day = ir_week([(3, "UT"), (1, "UT"), (2, "UT"), (6, "IR")], players, {"BOS": [0, 1, 2], "LAL": [0, 1, 2], "MIA": [], "NYK": [0, 2, 3]})
+    plan = advice.week_plan(lg, players, 3, cal, stash={"id": 7})
+    assert [(m["drop"], m["when"]["slot"]) for m in plan["moves"] if m["kind"] == "stash"] == [(1, "claim")], plan["acts"]
+    assert all(x != 2 for _, _, _, x in plan["acts"]), "a player over the season cap is not dropped: %s" % plan["acts"]
+    back = plan["activate"][0]
+    assert (back["id"], back["drop"]) == (6, None) and "takes the spot P7 opens" in back["when"]["why"], back
+    rows = [r["kind"] for r in advice.timeline(plan, players, cal)]
+    assert rows.index("stash") < rows.index("activate"), rows
+
+
+def test_add_timing():
+    """When to add (tested 2026-12-21, add_timing_test.py): right after the last game day's first tip-off
+    when the pick is clear of the next option, else in the hour before the day's own, once its news is in."""
+    mon = date(2026, 11, 30)
+    tue, wed, thu, fri = (mon + timedelta(days=i) for i in (1, 2, 3, 4))
+    cal = FakeCal(mon, 5, {"BOS": [0, 1, 2, 4], "MIA": [1, 2, 4], "LAL": [4]})     # no games Thursday
+    for gs in cal.by_team.values():
+        for g in gs:
+            g["tip"] = _et(g["date"], 19)
+    cal.by_team["LAL"][0]["tip"] = _et(fri, 22, 30)      # Friday's late game
     cal.today, cal.now = tue, _et(tue, 9)
 
     def guy(pid, team, fppg, mpg, owner=0, odds=1.0):
@@ -671,31 +784,71 @@ def test_add_timing():
                2: guy(2, "BOS", 16.0, 18.0),             # a free agent on the BOS bench, behind 3
                3: guy(3, "BOS", 40.0, 34.0, owner=4)}    # a BOS starter
     players[3]["odds"][str(wed)] = 0.5
-    w = advice.add_timing(players, cal, wed, 1, lead=2.0)
-    assert w["wait"] and (w["from"], w["by"]) == (_et(wed, 18), _et(wed, 19)), w
+    near = advice.STRONG_EDGE - 0.5
+    w = advice.add_timing(players, cal, wed, 1, lead=near)
+    assert w["slot"] == "late" and w["wait"] and (w["from"], w["by"]) == (_et(wed, 18), _et(wed, 19)), w
     assert (w["early"], w["late"]) == (_et(tue, 19), _et(wed, 18)), "both windows, for the daily recap: %s" % w
     assert [(x["id"], x["fill"]) for x in w["watch"]] == [(3, [2])] and "P3 (BOS, 50% to play" in w["why"], w
+    assert advice.when_label(w, wed, cal) == "Day of: Wed 6:00 PM to 7:00 PM ET, in the hour before the first tip", advice.when_label(w, wed, cal)
     grab = advice.add_timing(players, cal, wed, 1, lead=8.0)
-    assert not grab["wait"] and grab["from"] == _et(tue, 19), "a pick who stands out goes right after Tuesday's tip: %s" % grab
-    players[3]["odds"][str(wed)] = 0.93
-    calm = advice.add_timing(players, cal, wed, 1, lead=2.0)
-    assert not calm["wait"] and not calm["watch"] and "no news to wait for" in calm["why"], calm
-    players[3]["odds"][str(wed)] = 0.5
-    players[2]["ros"]["fppg"] = 5.0
-    assert not advice.add_timing(players, cal, wed, 1, lead=2.0)["wait"], "no fill-in could top the pick: add early"
-    players[2]["ros"]["fppg"] = 16.0
+    assert grab["slot"] == "early" and grab["from"] == _et(tue, 19), "a pick who stands out goes right after Tuesday's tip: %s" % grab
+    assert advice.when_label(grab, wed, cal) == "Right after Tue's first tip (7:00 PM ET)", advice.when_label(grab, wed, cal)
+    spare = advice.add_timing(players, cal, wed, 1, lead=near, spare=True)
+    assert spare["slot"] == "early" and spare["recheck"] and "look again" in spare["why"], "an add to spare: take him, then look again: %s" % spare
+    assert advice.add_timing(players, cal, wed, 1)["reason"] == "only", "no other option: early"
     players[1]["odds"][str(wed)] = 0.5
-    assert advice.add_timing(players, cal, wed, 1, lead=8.0)["wait"], "the pick himself in doubt: wait for his call"
+    assert advice.add_timing(players, cal, wed, 1, lead=8.0, spare=True)["slot"] == "late", "the pick himself in doubt: wait for his call"
     players[1]["odds"][str(wed)] = 1.0
+    off = advice.add_timing(players, cal, fri, 1, lead=8.0)
+    assert off["from"] == _et(wed, 19) and "Wednesday's first tip-off" in off["why"], \
+        "nothing on Thursday: Friday's add opens after Wednesday's first tip: %s" % off
     players.update({4: guy(4, "LAL", 40.0, 34.0, owner=4, odds=0.5), 5: guy(5, "LAL", 16.0, 18.0)})
-    late = advice.add_timing(players, cal, thu, 1, lead=2.0)
+    late = advice.add_timing(players, cal, fri, 1, lead=near)
     assert not late["watch"] and [(x["id"], x["late"]) for x in late["doubt"]] == [(4, True)], \
-        "a call that comes after adds lock is no wait, but the recap still sees him: %s" % late
+        "a call that comes after adds lock is no news to wait for, but the recap still sees him: %s" % late
     cal.now = _et(tue, 21)
-    assert advice.add_timing(players, cal, wed, 1, lead=8.0)["from"] is None, "past Tuesday's tip: add now"
-    m = {"day": str(wed), "when": advice.add_timing(players, cal, wed, 1, lead=2.0)}
+    past = advice.add_timing(players, cal, wed, 1, lead=8.0)
+    assert past["from"] is None and advice.when_label(past, wed, cal).startswith("Now, before Wed"), "past Tuesday's tip: add now"
+    m = {"day": str(wed), "when": advice.add_timing(players, cal, wed, 1, lead=near)}
     advice.race_first(m, cal)
-    assert not m["when"]["wait"] and m["when"]["race"], "their best stream too: no waiting on news"
+    assert m["when"]["slot"] == "early" and m["when"]["race"], "their best stream too: no waiting on news"
+    m["when"] = dict(advice.add_timing(players, cal, wed, 1, lead=near), reason="covers")
+    advice.race_first(m, cal)
+    assert m["when"]["slot"] == "late", "an add that only covers our own doubtful starter still waits"
+
+
+def test_add_that_covers_our_doubtful_starter():
+    """An add worth making only if one of ours sits waits for his call (Bitadze behind Giannis, Dec 10)."""
+    players = {3: player(3, "DAY_TO_DAY", team="BOS", value=900.0, fppg=40.0), 4: player(4, team="BOS", value=800.0, fppg=35.0),
+               2: player(2, team="BOS", value=700.0, fppg=34.0), 1: player(1, team="LAL", value=10.0, fppg=20.0),
+               9: player(9, team="NYK", owner=0, fa="FREEAGENT", value=10.0, fppg=25.0)}
+    lg, cal, day = ir_week([(3, "UT"), (4, "UT"), (2, "UT"), (1, "BE")], players, {"BOS": [0, 1], "LAL": [0], "NYK": [1]}, days=2)
+    lg["slots"] = {"BE": 1}
+    for pid in (2, 4, 9):
+        players[pid]["odds"][day(1)] = 0.93
+    players[3]["odds"][day(1)] = 0.5
+    m = advice.week_plan(lg, players, 3, cal)["moves"][0]
+    assert m["id"] == 9 and m["when"]["slot"] == "late" and m["when"]["reason"] == "covers" and "P3 (50% to play)" in m["when"]["why"], m
+
+
+def test_streams_list_follows_the_plan():
+    st = {"days": ["2026-12-02"], "list": [{"id": 9}], "when": {"slot": "early"}}
+    advice.follow_plan(st, {"moves": []})
+    assert st["plan"] is None and st["when"] is None, "the plan makes no add that day: no window to act on"
+    advice.follow_plan(st, {"moves": [{"kind": "add", "id": 8, "drop": 1, "gain": 12.0, "day": "2026-12-02", "when": {"slot": "late"}}]})
+    assert st["plan"] == {"id": 8, "drop": 1, "gain": 12.0} and st["when"] == {"slot": "late"}, st
+
+
+def test_games_share_so_far():
+    """The preseason games projection moves with the share he has played since his first game."""
+    start = date(2026, 10, 20)
+    cal = types.SimpleNamespace(by_team={"GSW": []}, played=lambda team: [{"date": start + timedelta(days=2 * i)} for i in range(30)])
+    low = model.share_so_far(0.2, 16.0, "GSW", 30, [start], cal)
+    assert abs(low - (30 * 0.92 + 16 * 0.2) / 46) < 1e-9 and low > 0.6, "a deep reserve now playing nightly moves fast: %.2f" % low
+    assert 0.85 < model.share_so_far(0.85, 70.0, "GSW", 30, [start], cal) < 0.88, "a regular barely moves"
+    late = model.share_so_far(0.6, 50.0, "GSW", 10, [start + timedelta(days=40)], cal)
+    assert late > 0.6, "counted from his own first game, not the team's: %.2f" % late
+    assert model.share_so_far(0.2, 16.0, "GSW", 0, [], cal) == 0.2
 
 
 def test_tomorrows_rosters():
@@ -810,6 +963,10 @@ def test_h2h_calls():
     assert far[0]["title"].startswith("Comfortable")                         # +300 beats band 100 + reach 20
     behind = advice.h2h_calls(players, {"ahead": 1}, h, cal, 800.0, 1000.0, None)
     assert behind[0]["title"].startswith("Long shot")
+    done = {"ahead": 0, "me": {"projected": 1000.0, "remaining": 40.0}, "them": {"projected": 900.0, "remaining": 36.0}}
+    assert abs(advice.week_left(done) - 0.04) < 1e-9 and advice.week_left({"ahead": 1, "me": done["me"], "them": done["them"]}) == 1.0
+    assert advice.h2h_calls(players, done, h, cal, 1000.0, 900.0, None)[0]["title"].startswith("Comfortable"), \
+        "100 up with 4% of the points left: the band shrinks with the week (it was still a toss-up at 10% of the total)"
     h["views"]["me"]["as_is"]["form"] = 850.0                                   # even on projections, far behind on form
     slow = advice.h2h_calls(players, {"ahead": 0}, h, cal, 1000.0, 1000.0, None)
     assert slow[0]["title"].startswith("Underdog on current form") and slow[0]["urgency"] == "optional"
@@ -845,11 +1002,11 @@ def test_hunches():
         "an injury from last week is already in the projections"
 
 
-def test_upgrades_skip_streaming_spot():
-    players = {1: player(1, value=40.0), 2: player(2, value=160.0), 3: player(3, value=900.0),
+def test_upgrades_skip_streaming_spots():
+    players = {1: player(1, value=40.0), 4: player(4, value=60.0), 2: player(2, value=160.0), 3: player(3, value=900.0),
                9: player(9, value=120.0, owner=0, fa="WAIVERS")}
-    lg = league_with([(1, "BE"), (2, "BE"), (3, "UT")])
-    lg["starting"], lg["slots"] = ["UT"], {"BE": 2}
+    lg = league_with([(1, "BE"), (4, "BE"), (2, "BE"), (3, "UT")])
+    lg["starting"], lg["slots"] = ["UT"], {"BE": 3}
     ups = advice.upgrades(lg, players, 3)
     assert ups["drop"] == 2 and not ups["list"], "a free agent worth less than your weakest kept player is no upgrade: %s" % ups
     players[9]["ros"]["value"] = 160.0 + advice.KEEPER_MIN_GAIN - 1

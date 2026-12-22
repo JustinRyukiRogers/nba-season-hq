@@ -136,20 +136,26 @@ for lu in d["plan"]["lineups"]:
 print("\n== HQ to-dos ==")
 for a in d["actions"]:
     print(f"  [{a['urgency']}] {a['title']}" + (f" -- {a.get('why')}" if a.get("why") else ""))
-print("\n== Planned moves ==")
-for mv in d["plan"]["moves"]:
-    print(f"  {mv['day']}: add {name(mv['id'])} drop {name(mv.get('drop'))} (+{mv['gain']} week" + (f", season {mv['season']:+}" if mv.get('season') is not None else "") + f") {mv.get('kind','')}")
-for a in d["plan"]["activate"]:
-    print(f"  {a['day']}: activate {name(a['id'])} drop {name(a['drop'])}")
+WORDS = {"to_ir": "move to IR", "activate": "activate from IR", "stash": "add and stash in IR", "add": "add"}
+print("\n== Moves in order, each with its window (lead the recap's advice with these labels) ==")
+for t in d["plan"].get("timeline") or []:
+    print(f"  [{t['label']}{', PROVISIONAL' if t['provisional'] else ''}] {WORDS[t['kind']]} {name(t['id'])}"
+          + (f", drop {name(t['drop'])}" if t.get("drop") else "") + f"; counts from {t['day']}"
+          + (f" (+{t['gain']:.0f} week)" if t.get("gain") is not None else "") + (" [look again in the hour before the lock]" if t.get("recheck") else ""))
+    print(f"      {t['why']}")
+if not d["plan"].get("timeline"):
+    print("  none")
+if d["plan"].get("stash_cost") is not None:
+    print(f"  the IR stash costs this week {d['plan']['stash_cost']:.0f} points against the plan without it")
+print(f"  plan {d['plan']['points']:.0f} points, no moves {d['plan']['points_now']:.0f}")
 
-# The next add's window, decided here every morning (the user, 2026-12-01): right after the previous
-# day's first tip, or in the hour before its own day's first tip when a starter on that day's teams is
-# in doubt. Only the next add: later days' injury news is not in yet.
+# The next add's evidence: the plan sets its window (advice.add_timing); check the doubtful starters it names
+# against fresher news before passing it on. Later adds are provisional: their injury news is not in yet.
 ET = ZoneInfo("America/New_York")
 at = lambda ts: dt.datetime.fromtimestamp(ts, ET).strftime("%a %-I:%M %p ET") if ts else "none (no games that day)"
 whose = lambda p: "yours" if p.get("owner") == me else "theirs" if p.get("owner") == m["them"]["team"] else "FA" if not p.get("owner") else "league"
 st = d.get("streams") or {}
-print("\n== Next add: when to make it (decide it here, for this add only) ==")
+print("\n== Next add: the evidence behind its window ==")
 pool = (d["plan"].get("adds") or {})
 hh = m.get("h2h") or {}
 if pool.get("left") is not None:
@@ -173,16 +179,18 @@ else:
                      key=lambda t: -t[1]["fp"])
         if fas:
             print(f"  free agents by the lines, {nxt:%a}: " + ", ".join(f"{p['name']} ({p['team']}) {vs(x)}" for p, x in fas[:6]))
-    planned = [mv for mv in d["plan"]["moves"] if mv["day"] == st["days"][0]]
-    for mv in planned:
-        print(f"  the plan's move that day: {mv['kind']} {name(mv['id'])} for {name(mv.get('drop'))}")
+    if st.get("blocked"):
+        print(f"  ESPN refuses every add until {' and '.join(name(x) for x in st['blocked'])} is out of IR")
     w = st.get("when")
-    if not w:
-        print("  no window yet: it is set in the recap the day before that day")
+    if not st.get("plan"):
+        print("  the week plan makes NO add that day: the list above ranks single adds; over the whole week, IR moves included, none pays")
+    elif not w or w.get("provisional"):
+        print(f"  the plan adds {name(st['plan']['id'])} that day; its window is provisional until the day before")
     else:
-        pick = P[str(next(r["id"] for r in st["list"] if r.get("ok")))]
+        pick = P[str(st["plan"]["id"])]
+        print(f"  the plan's add that day: {pick['name']} for {name(st['plan'].get('drop'))} ({st['plan']['gain']:+.0f} week)")
         print(f"  windows: early {'now' if not w['early'] else 'right after ' + at(w['early'])}; late {at(w['late'])} until the lock at {at(w['by'])}")
-        print(f"  HQ call: {'WAIT for news' if w['wait'] else 'EARLY'} - {w['why']}")
+        print(f"  HQ call: {'LATE' if w['wait'] else 'EARLY'} ({w.get('reason')}) - {w['why']}")
         print(f"  {pick['name']} himself: {pick.get('status')}, plays {round(100 * pick['odds'].get(st['days'][0], 0))}%"
               + (f", {pick['inj'].get('type')}: {pick['inj'].get('short', '')[:160]}" if pick.get("inj") else ""))
         print("  starters in doubt that day (check each against fresher news: shootaround, the injury report):")

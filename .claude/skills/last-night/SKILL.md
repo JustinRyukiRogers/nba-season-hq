@@ -1,6 +1,6 @@
 ---
 name: last-night
-description: Morning-after recap of the user's fantasy night - the score swing, standouts and underperformers (with why - minutes, blowouts, overtime, shooting luck), the opponent's night, takeaways (signal vs noise), what to watch and do for the rest of the matchup week, and when to make the next stream (right after tonight's first tip, or wait for tomorrow's injury news). Use when the user says "how was last night", "how did we do last night", "recap", or asks for a game-day review.
+description: Morning-after recap of the user's fantasy night - the score swing, standouts and underperformers (with why - minutes, blowouts, overtime, shooting luck), the opponent's night, takeaways (signal vs noise), what to watch and do for the rest of the matchup week, and every planned move in order with when to make it (right after tonight's first tip, or in the hour before tomorrow's). Use when the user says "how was last night", "how did we do last night", "recap", or asks for a game-day review.
 ---
 
 # How was last night
@@ -16,9 +16,9 @@ python3 .claude/skills/last-night/recap.py [YYYY-MM-DD]   # default: the night j
 (started, bench or IR), each with FP vs the HQ's expected number, minutes vs his last 5, shooting
 points vs what his attempts were worth (luck), other stats vs his rate, and the team margin/blowout
 flag. Then free agents who stood out, fresh news, injury status, rest-of-week points by day, the plan's
-lineups (empty slots, doubtful starters), HQ to-dos, planned moves, both sides' adds used and left in
-the week's pool, the next add's window (the HQ's call, both windows' times, and every starter in doubt
-that day with the free agents behind him), and live analyst takes.
+lineups (empty slots, doubtful starters), HQ to-dos, every planned move in order with its window (IR moves
+included), both sides' adds used and left in the week's pool, the evidence behind the next add's window
+(both windows' times, every starter in doubt that day with the free agents behind him), and live analyst takes.
 
 Look up anything the numbers raise: a teammate who returned or sat (game log of that teammate), an
 overtime game (minutes inflated), a role change. Use WebSearch for news fresher than the refresh when a
@@ -38,44 +38,38 @@ decision rides on it.
    ([[recommendations-need-urgency]]), the week and season numbers both. Check that HQ to-dos and live
    takes don't contradict each other or last night's news; if a take is now stale or wrong, say so and
    offer to update it (judgement-call skill's step 3).
-   **Next add: when to make it.** Decide it here every morning, for the next add only (the one counting
-   from tomorrow, or today if today's add is still open). Injury news changes too fast to set windows for
-   the whole week; the day before is when the hints come (the user, 2026-12-01). Later adds get no window
-   yet: say each is set in that day-before recap. The two windows:
-   - **Early: right after today's first tip-off.** The add counts from tomorrow, and the player dropped
-     keeps tonight's game.
-   - **Wait: the hour before tomorrow's first tip-off.** Use it when a starter on tomorrow's teams is
-     questionable and a free agent behind him could top the pick (if he sits, his minutes may go to someone
-     open), or when the pick himself is questionable.
+   **Moves, in order, each with its window.** The user should never have to ask "right after tip-off or the
+   next day?" (said again 2026-12-21). Copy recap.py's "Moves in order" list: every add, drop, claim,
+   IR placement and activation, with its label and clock time, then one line of why. The labels:
+   - **Now, before <day, time>**: open now.
+   - **Right after <day>'s first tip (<time>)**: the move already counts for the next game day, and whoever is
+     dropped keeps that night's game. With no games the day before, it is the last game day's tip (Dec 23 for Dec 25).
+   - **Day of: <day> <time> to <time>**: the hour before that day's first tip, once its injury report is in.
+   - **Claim now, before <time>**: a waiver run; the drop only happens if the claim wins.
+   - **Once the claim clears (<time>), before <lock>**: a player coming off IR into the spot the claim opens.
+   Moves counting from today or tomorrow are firm; later ones print as PROVISIONAL: say so, and set them in
+   the recap the day before.
 
-   A pick who clearly beats the field (5+ points over the next option), or is the opponent's best stream
-   too, goes early anyway; so does one with nothing to wait on.
+   How the plan picks a window (advice.add_timing, tested 2026-12-21 on 52 game days, one season, so suggestive):
+   early when the pick is 2+ points clear of the next option or is the opponent's best stream too; late when it is
+   close or he is in doubt himself; early plus a second look in the late window ("look again") when it is close and
+   the week has an add to spare. Overruled when an Out tag comes off overnight (the add must go in the evening
+   before: ESPN refuses every add while a player off his Out tag sits in IR), when the add takes a spot a claim opens
+   (not before the claim clears), and when it only pays if one of the user's own doubtful starters sits (wait for the call).
 
-   Label every add you suggest, not only the next, as one of the two in plain words, with its clock
-   time and reason: "night before: right after <day before>'s first tip-off" or "day of: right before
-   <its day>'s first tip-off" (the user, 2026-12-01). Later adds are provisional: take the call from
-   advice.add_timing as of now, say it is provisional, and set it for real in the day-before recap.
+   Before passing on the next add's window, check the "Next add" evidence against fresher news (WebSearch:
+   shootaround, the injury report, beat writers): each starter listed in doubt, and the pick himself. Those marked LATE
+   tip too long after the lock for a game-day call. If the news changes the call, say what changed and give the new
+   window. Lines post the evening before; a starter with no points line when his teammates have one is usually out or doubtful.
 
-   Start from recap.py's "Next add" section: the HQ's call and both windows' times. Then check each
-   starter it lists as in doubt against fresher news (WebSearch: shootaround, the injury report, beat
-   writers). Those marked LATE tip too long after the lock for a game-day call, but a ruling the day
-   before still counts. Then give the add as a move with its urgency, the window's times and why.
+   **IR.** An Out player on the roster goes to a free IR slot (free, no add), and makes way for anyone coming off IR
+   before a player is dropped. Tags lift the morning after the last missed game. If a player due back is ruled
+   out again, leave him in IR and keep whoever was to be dropped. An IR stash's cost to this week is printed: give it
+   beside his season value.
 
-   The same section prints DraftKings' lines for the next add's day, rebuilt into this league's points
-   (seasonkit/props.py): each best add's number against the HQ's own, how many games have lines posted,
-   and the free agents the lines rate best. Streams already count 75% of the lines for a game that has
-   them (shipped 2026-12-05). Lines post the evening before, roughly a day ahead (later tip-offs
-   later). When the pick is close and that day's lines aren't up yet, waiting for them is a reason to
-   take the late window. A starter with no points line when his teammates have one is usually out or
-   doubtful.
-
-   Adds are a weekly pool, not one a day: 7 a matchup week (1 per day of the week), usable on any day,
-   several on one day. Each comes out of the week it counts in, so one made after Sunday's first tip uses
-   next week's (found 2026-12-01 over the league's whole season). recap.py prints both sides' adds used
-   and left. Say how many are left after the move, and when a second add the same day pays (the plan
-   makes one only with an add to spare after keeping one for each later day). The windows are about
-   injury news, not the limit: an early add the next day's news makes wrong can be fixed with another
-   add, at the cost of one of the week's.
+   Adds are a weekly pool: one for each day of the week **with games** (6 in a week with an off day), usable on any day,
+   several on one day, each charged to the week it counts in (one made after Sunday's first tip uses next week's).
+   Say how many are left after the moves. Spare adds are free: use them.
 
 Be candid about the user's own players. Keep it tight: tables for player lines, short paragraphs for
 reasons.

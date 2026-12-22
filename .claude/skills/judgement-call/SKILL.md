@@ -32,12 +32,12 @@ For each suggestion, look for:
   player's minutes fell; the board cannot see him.
 - **News since the last refresh.** Use WebSearch for anything decision-relevant that is fresher than the
   cached news (lineup announcements, injury updates, trades). Verify before relying on it.
-- **Timing.** Waiver run times, tip-offs, the claim order, ownership moving. A stream is made in one of
-  two windows (the user's rule, 2026-12-01): right after the previous day's first tip-off, or, when a
-  starter on that day's teams is questionable and a free agent behind him could top the pick, in the hour
-  before that day's first tip-off, once the call is in; a pick who clearly beats the field goes early. The
-  HQ's plan moves carry this as `when` (advice.add_timing); a take can overrule it with fresher news. A
-  waiver claim uses the add of the day it processes (a 3 AM claim: that day's).
+- **Timing.** Every planned move carries its window (sweep.py's WEEK PLAN MOVES, IN ORDER; the rule and its test
+  are in advice.add_timing): now, right after a day's first tip-off, the hour before the day's own, or before a
+  waiver run. Give the window with every call you make, in those words and with the clock time; the user should
+  not have to ask. A take can overrule one with fresher news: say what the news is. Out tags lift the morning after the
+  last missed game, and ESPN then refuses every add while that player sits in IR. A waiver claim uses the add of
+  the day it processes (a 3 AM claim: that day's), and the spot it opens is there only after that.
 
 Judge candidly, including against the user's own players and against the user's own earlier views. Don't
 over-correct a tested number on one game of evidence: say how strong the evidence is. Two tests showed
@@ -91,7 +91,7 @@ takes" step succeeded if anything about the workflow changed.
 ## 4. Report in chat
 
 A table, most urgent first: the HQ's suggestion, your call (agree / against / caution), the reason in
-one line, and urgency with deadline (do now / soon / optional, by when, and why). Then list the takes
+one line, the window (the HQ's label, or yours if you overrule it), and urgency (do now / soon / optional, and why). Then list the takes
 added, changed and removed. Keep the full reasoning in the takes and in the chat, not only in one place.
 If the sweep exposes a model gap (a pattern, not a one-off), say so and offer to test a fix; don't change
 the model without a backtest.

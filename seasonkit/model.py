@@ -16,8 +16,9 @@
 import math
 import random
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 from draftkit import calibrate
@@ -70,6 +71,14 @@ FALLBACK_LAST_GAMES = 30.0   # games of last season's average that count as much
 # players who played last season, checkpoints 10-45 days in): never worse than the flat baseline,
 # error cut by half or more for those averaging 15+. Last season's games instead of 50 did worse.
 FALLBACK_SHARE_GAMES = 10.0
+# Everyone with a preseason games projection: that projection's share blended with the share of his team's
+# games he has played since his first one, the projection weighing as many team games as the games it
+# projects (72 for a regular; 14 for a deep reserve, who moves fast once he plays every night). Until
+# 2026-12-21 the projection never moved: Charles Bassey (GSW), a starter since mid-November, was
+# still counted for 21% of his games and valued 0, first in line to be dropped. Backtested on four past
+# seasons (research/games_share.py, players at 20+ minutes or 18+ points a game, checkpoints 20 to 100
+# days in): squared error 0.0426 against 0.0441, as good or better in every season; projected under 55
+# games (12 players) 0.057 against 0.099. A flat weight of 80 games did as well overall, worse on those.
 # A player back from an absence that began before the season: ESPN's preseason games projection has
 # already taken out the games he was expected to miss, so once he is back his remaining games get the
 # after-layoff share (floored at 72, as while he was Out), not the raw projection a second time. Only
@@ -81,6 +90,7 @@ FALLBACK_SHARE_GAMES = 10.0
 # 29: counted for 49% of his remaining games and valued 95 at 32 a game, so the week plan streamed him.)
 LATE_RETURN_GAMES = 10
 LATE_RETURN_GP = 60.0
+LIVE_LOG_LAG = 4 * 3600      # ESPN counts a game from tip-off, the game log only once it is over (~3.5 h later)
 DTD_PLAY = 0.6               # chance a day-to-day player plays his next game
 # A game the NBA's official injury report tags (it keeps apart what ESPN calls day-to-day): how often
 # a tagged player played, two seasons of the 1 PM and 5 PM ET reports (research/injury_tags.py,
@@ -158,6 +168,7 @@ class Calendar:
         self.cup = fantasy_calendar.cup_week(dates, self.weeks)
         self.scheduled = {t: len(gs) for t, gs in self.by_team.items()}
         self.by_day = {(t, g["date"]): g for t, gs in self.by_team.items() for g in gs}
+        self._tips = None
 
     def game_on(self, team, day):
         return self.by_day.get((team, day))
@@ -213,8 +224,12 @@ class Calendar:
         return out
 
     def first_tip(self, day):
-        tips = [g["tip"] for gs in self.by_team.values() for g in gs if g["date"] == day]
-        return min(tips) if tips else None
+        if self._tips is None:
+            self._tips = {}
+            for gs in self.by_team.values():
+                for g in gs:
+                    self._tips[g["date"]] = min(g["tip"], self._tips.get(g["date"], g["tip"]))
+        return self._tips.get(day)
 
 
 def durability(cal, espn_gp, flags, after_layoff=False):
@@ -233,11 +248,27 @@ def late_return(team, espn_gp, source, gp, games_played, game_days, calendar):
     flat games guess for players with no projection is not a netted absence, so it never counts."""
     if source not in ("draft board", "ESPN projection") or espn_gp >= LATE_RETURN_GP or not gp or not game_days:
         return False
-    if None in game_days or len(game_days) != len(games_played or []) or len(game_days) < gp:
+    now = getattr(calendar, "now", None)
+    live = now and any(0 <= now - g.get("tip", 0) < LIVE_LOG_LAG for g in calendar.by_team.get(team, []))
+    if None in game_days or len(game_days) != len(games_played or []) or len(game_days) < gp - (1 if live else 0):
         return False
     first = min(game_days)
     missed = sum(1 for g in calendar.by_team.get(team, []) if calendar.start <= g["date"] < first)
     return missed >= LATE_RETURN_GAMES
+
+
+def share_so_far(base, espn_gp, team, gp, game_days, calendar):
+    """His share of his team's remaining games: the preseason share (base) blended with the share he has
+    played since his first game, the projection counting for espn_gp team games. game_days: the date of
+    each game (None: counted from the team's first game)."""
+    played = calendar.played(team) if team in calendar.by_team else []
+    if game_days and None not in game_days:
+        first = min(game_days)
+        played = [g for g in played if g["date"] >= first]
+    n = len(played)
+    if not gp or not n:
+        return base
+    return (n * min(0.92, gp / n) + espn_gp * base) / (n + espn_gp)
 
 
 def comeback(out_days):
@@ -475,6 +506,8 @@ def value_player(p, priors, injuries, notes, calendar, cal_fit, games_played=Non
         if team_gp:
             seen = min(0.92, gp / team_gp)
             base_share = (team_gp * seen + FALLBACK_SHARE_GAMES * base_share) / (team_gp + FALLBACK_SHARE_GAMES)
+    elif source in ("draft board", "ESPN projection"):
+        base_share = share_so_far(base_share, espn_gp, p["team"], gp, game_days, calendar)
     back_share = durability(cal_fit, espn_gp, flags, after_layoff=True) if out else base_share
     factor = comeback(out_days) if out else 1.0
     odds = game_odds(p, games, injuries.get(p["id"]), note, calendar.today, calendar.end, base_share, back_share, factor,
@@ -563,6 +596,35 @@ def draws(day, pid, n):
     return u
 
 
+@lru_cache(maxsize=200_000)
+def fit(masks):
+    """Which players start when taken best first: masks, each player's eligible slots as bits, in order of
+    points. -> the positions in `masks` of those who fit together (best_lineup's choice, without the slots)."""
+    owner, used, chosen = {}, 0, []
+
+    def place(i, seen):
+        nonlocal used
+        free = masks[i] & ~used
+        if free:
+            bit = free & -free
+            owner[bit] = i
+            used |= bit
+            return True, seen
+        m = masks[i]
+        while m & ~seen:
+            bit = (m & ~seen) & -(m & ~seen)
+            seen |= bit
+            ok, seen = place(owner[bit], seen)
+            if ok:
+                owner[bit] = i
+                return True, seen
+        return False, seen
+    for i, m in enumerate(masks):
+        if m and place(i, 0)[0]:
+            chosen.append(i)
+    return tuple(chosen)
+
+
 def lineup_day(cands, slots, day, samples=LINEUP_SAMPLES):
     """One day's starts. cands: [(pid, chance he plays, points per game, eligible slots)].
     The manager sets the lineup knowing who plays (lineups lock per game, after the injury news),
@@ -578,14 +640,16 @@ def lineup_day(cands, slots, day, samples=LINEUP_SAMPLES):
         owner, pts = best_lineup([(c[0], c[1] * c[2], c[3]) for c in cands], slots)
         on = set(owner.values())
         return pts, {c[0]: c[1] for c in cands if c[0] in on}
-    order = sorted(cands, key=lambda c: -c[2])
-    u = {c[0]: draws(day, c[0], samples) for c in cands}
+    order = sorted((c for c in cands if c[2] > 0), key=lambda c: -c[2])
+    masks = [sum(1 << i for i, s in enumerate(slots) if s in c[3]) for c in order]
+    on = [[x < c[1] for x in draws(day, c[0], samples)[:samples]] for c in order]
     total, starts = 0.0, defaultdict(float)
-    for i in range(samples):
-        owner, pts = best_lineup([(c[0], c[2], c[3]) for c in order if u[c[0]][i] < c[1]], slots)
-        total += pts
-        for pid in owner.values():
-            starts[pid] += 1
+    for plays, n in Counter(zip(*on)).items():       # many draws leave the same players: each set is solved once
+        here = [j for j, x in enumerate(plays) if x]
+        for k in fit(tuple(masks[j] for j in here)):
+            c = order[here[k]]
+            total += n * c[2]
+            starts[c[0]] += n
     return total / samples, {pid: n / samples for pid, n in starts.items()}
 
 

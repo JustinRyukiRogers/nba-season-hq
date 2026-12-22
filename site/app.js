@@ -49,18 +49,34 @@ function dayShort(iso) { return isoDate(iso).toLocaleDateString('en-US', { weekd
 function timeLabel(ts) { return new Date(ts * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: TZ }); }
 function whenLabel(ts) { return new Date(ts * 1000).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: TZ }); }
 function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : s; }
-// when to make a planned add (advice.add_timing): right after the previous day's first tip, or, waiting on
-// injury news, in the hour before the day's first tip
-function addWindow(m) {
-  const w = m.when;
-  if (!w) return (m.by ? `by ${timeLabel(m.by)}` : 'before the first game') + ', window set the day before';
-  if (w.wait) return `wait for the news, add ${timeLabel(w.from)}–${timeLabel(w.by)}`;
-  return w.from && w.from > Date.now() / 1000 ? `after ${whenLabel(w.from)}` : `now, before ${whenLabel(w.by)}`;
+// when to make a planned move: the engine's own words (advice.when_label, the plan's timeline), so the page,
+// the to-dos and the recap never disagree
+const KIND = { to_ir: 'Move to IR', activate: 'Activate', stash: 'Add, then IR', add: 'Add' };
+function moveWhen(m) {
+  const t = (S.data.plan.timeline || []).find(x => x.id === m.id && x.day === m.day && x.kind === (m.kind || 'activate'));
+  return t ? t.label + (t.provisional ? ' (provisional)' : '') : m.by ? `before ${whenLabel(m.by)}` : 'before the first game';
 }
-// an action's time chip: its window when it has one (from–by), else its deadline
+// an action's time chip: its window in words, else its deadline
 function windowLabel(a) {
+  if (a.when) return ' · ' + a.when;
   if (a.from && a.by && a.from > Date.now() / 1000) return ' · ' + whenLabel(a.from) + ' – ' + whenLabel(a.by);
   return a.by ? ' · by ' + whenLabel(a.by) : '';
+}
+// every planned move in the order to make them, grouped by window
+function timelinePanel(W) {
+  const T = (W && W.timeline) || [];
+  if (!T.length) return '';
+  const groups = [];
+  for (const t of T) {
+    const last = groups[groups.length - 1];
+    if (last && last.label === t.label && last.prov === t.provisional) last.rows.push(t);
+    else groups.push({ label: t.label, prov: t.provisional, rows: [t] });
+  }
+  return `<div class="panel mvs"><h3>Your moves, in order <a href="#" data-goto="week">Week plan →</a></h3>
+    <p class="cap">When to make each one. Two moments count: right after a day's first tip (whoever you drop keeps that night's game, and the add already counts for the next game day), or the hour before the day's own first tip, with its injury news in.</p>
+    ${groups.map(g => `<div class="mvs-g${g.prov ? ' prov' : ''}"><div class="mvs-w">${esc(g.label)}${g.prov ? ' <span class="chip">provisional</span>' : ''}</div>
+      ${g.rows.map(t => `<details class="mvs-m"><summary><b>${KIND[t.kind]}</b> ${pill(t.id)}${t.drop ? ` <span class="muted">drop</span> ${pill(t.drop)}` : ''}
+        <span class="muted small">counts ${esc(dayShort(t.day))}${t.gain != null ? ` · ${signed(t.gain)}` : ''}${t.recheck ? ' · look again before the lock' : ''}</span></summary><div class="small muted">${esc(t.why)}</div></details>`).join('')}</div>`).join('')}</div>`;
 }
 function ago(ts) {
   const s = Date.now() / 1000 - ts;
@@ -264,6 +280,7 @@ function viewDashboard() {
     left.push(`<div class="panel"><h3>Since you last looked <span class="sub">${S.prev ? 'data from ' + esc(whenLabel(S.prev.at)) : ''}</span></h3>`
       + S.changes.map(c => `<div class="small">${c}</div>`).join('') + '</div>');
   }
+  left.push(timelinePanel(d.plan));
   left.push('<h2 style="margin-top:0">To do</h2>');
   const acts = visibleActs(), hidden = d.actions.length - acts.length;
   if (!acts.length) left.push(`<div class="card muted">${hidden ? 'Nothing else needs doing today.' : 'Nothing needs doing right now.'}</div>`);
@@ -485,7 +502,7 @@ function h2hFaceoff(m, pair, A, B) {
   // the moves behind each side's view, on this day
   const notes = [];
   const first = A.lineups[0] && A.lineups[0].date === a.date;
-  for (const x of (first && A.activate) || []) notes.push(`<div class="fo-note me"><span class="urg now">Activate</span> ${pill(x.id)} from IR${x.drop ? ` for ${pill(x.drop)}` : ''}</div>`);
+  for (const x of (A.activate || []).filter(x => x.day ? x.day === a.date : first)) notes.push(`<div class="fo-note me"><span class="urg now">Activate</span> ${pill(x.id)} from IR${x.drop ? ` for ${pill(x.drop)}` : ''}</div>`);
   for (const x of (a.moves || [])) notes.push(`<div class="fo-note me"><span class="urg soon">${x.kind === 'stash' ? 'Stash' : 'Add'}</span> ${pill(x.id)}${x.kind === 'stash' ? ' to IR' : ''} for ${x.drop ? pill(x.drop) : 'the open spot'}</div>`);
   for (const x of (B.activate || []).filter(x => x.day ? (x.day === a.date || (first && x.day < a.date)) : first)) notes.push(`<div class="fo-note them"><span class="urg fyi">They activate</span> ${pill(x.id)} from IR${x.drop ? ` for ${pill(x.drop)}` : ''}</div>`);
   const st = B.streams && B.streams[a.date];
@@ -617,17 +634,17 @@ function weekLineups(W) {
   return mine ? { lineups: W.as_is.lineups, points: W.as_is.points, mine: true } : { lineups: W.lineups, points: W.points, mine: false };
 }
 function luToggle(W) {
-  if (!W.as_is || !W.moves.length) return '';
+  if (!W.as_is || !(W.acts || W.moves).length) return '';
   return `<div class="seg small lu">${[['mine', 'My lineup'], ['plan', 'With suggested moves']].map(([k, l]) =>
     `<button data-lu="${k}" class="${(S.lu === 'plan') === (k === 'plan') ? 'on' : ''}">${l}</button>`).join('')}</div>`;
 }
 function luCaption(W) {
   const V = weekLineups(W);
-  if (!W.as_is || !W.moves.length) return `Expected points from your best daily lineups: ${n0(V.points)} in all.`;
+  if (!W.as_is || !(W.acts || W.moves).length) return `Expected points from your best daily lineups: ${n0(V.points)} in all.`;
   const gain = W.points - W.as_is.points;
   return V.mine
     ? `Your roster as it is now, best lineup each day: ${n0(V.points)} expected points. The suggested moves would make it ${n0(W.points)} (${signed(gain)}).`
-    : `With the suggested adds (${W.moves.map(m => esc(P(m.id).name)).join(', ')}): ${n0(V.points)} expected points, ${signed(gain)} over your roster as it is.`;
+    : `With the suggested moves${W.moves.length ? ` (${W.moves.map(m => esc(P(m.id).name)).join(', ')})` : ''}: ${n0(V.points)} expected points, ${signed(gain)} over your roster as it is.`;
 }
 function dayCols(W) {
   return Charts.columns(weekLineups(W).lineups.map(x => ({
@@ -716,6 +733,16 @@ function movesPanel() {
     <p class="cap">Click a player for his card. Analyst calls on these moves show as tags; the reasoning is on the Trades tab.</p>${lines}</div>`;
 }
 
+// what the week plan makes of the streams list's day: the list ranks single adds, the plan decides
+function streamCall(st) {
+  const day = dayShort(st.days[0]), blocked = (st.blocked || []).map(id => esc(P(id).name)).join(', ');
+  const note = blocked ? ` ESPN refuses every add until ${blocked} is out of IR.` : '';
+  if (!st.plan) return `<div class="card act optional"><div class="why"><b>The week plan makes no add for ${esc(day)}.</b> The list below ranks each add on its own; over the whole week, IR moves included, none of them pays.${note}</div></div>`;
+  const m = { kind: 'add', id: st.plan.id, day: st.days[0], by: st.when && st.when.by };
+  return `<div class="card act ${st.when && st.when.wait ? 'soon' : 'now'}"><div class="t">${esc(moveWhen(m))}: add ${esc(P(st.plan.id).name)}${st.plan.drop ? `, drop ${esc(P(st.plan.drop).name)}` : ''}</div>
+    <div class="why">The week plan's add for ${esc(day)} (${signed(st.plan.gain)}). ${st.when ? esc(st.when.why) : ''}${note}</div></div>`;
+}
+
 // ----- This week -----
 function viewWeekPage() {
   const W = S.data.plan, out = [];
@@ -723,7 +750,7 @@ function viewWeekPage() {
     Today's lineup is below; anything you add now counts from ${esc(dayLabel(W.days[0]))}.</div>`);
   if (W && W.lineups && W.lineups.length) out.push(`<div class="panel"><h3>${W.next_week ? 'Next week' : 'Rest of the week'}: expected points a day</h3>
     ${luToggle(W)}<p class="cap">${luCaption(W)} Each day's lineup is listed below.</p>${dayCols(W)}</div>`);
-  out.push(matchupPanel(), nextMatchupPanel(), lineupCard(), viewWeek());
+  out.push(timelinePanel(W), matchupPanel(), nextMatchupPanel(), lineupCard(), viewWeek());
   return out.join('');
 }
 function viewMyInjuries() {
@@ -863,6 +890,12 @@ function gameOn(p, day) {
   return g ? `${g[2] ? 'vs' : '@'} ${g[1]} ${timeLabel(g[3])}` : '';
 }
 
+// the plan's IR moves that count from a day
+function irMoves(W, date) {
+  return [...(W.to_ir || []).map(x => ({ ...x, kind: 'to_ir' })), ...(W.activate || []).map(x => ({ ...x, kind: 'activate' }))].filter(x => x.day === date)
+    .map(x => `<div class="small"><b>${esc(moveWhen(x))}:</b> ${x.kind === 'to_ir' ? `move ${esc(P(x.id).name)} to IR` : `activate ${esc(P(x.id).name)}${x.drop ? ', drop ' + esc(P(x.drop).name) : ''}`}</div>`).join('');
+}
+
 // adds left in the week's pool (the week planned: next week's once this one is done for moves)
 function addsTile(W) {
   const a = W.adds || {};
@@ -890,13 +923,13 @@ function viewWeek() {
       const p = P(m.id);
       if (m.kind === 'stash') {
         out.push(`<div class="card act soon">
-          <div class="t">${esc(dayLabel(m.day))}${m.by ? ` · before ${esc(timeLabel(m.by))}` : ''}: add ${esc(p.name)} and move him to IR${m.drop ? `, dropping ${esc(P(m.drop).name)}` : ''}</div>
-          <div class="d">The IR stash from the Today tab. It uses one of the week's adds${m.drop ? `; the spot ${esc(P(m.drop).name)} leaves is streamed` : ''}.</div>
+          <div class="t">${esc(moveWhen(m))}: add ${esc(p.name)} and move him to IR${m.drop ? `, dropping ${esc(P(m.drop).name)}` : ''}</div>
+          <div class="d">A season-long hold. It uses one of the week's adds${W.stash_cost >= 1 ? ` and costs this week about ${n0(W.stash_cost)} points` : ''}.</div>
           <div class="who">${pill(m.id, 'add, then IR')}${m.drop ? pill(m.drop, 'drop') : ''}</div></div>`);
         continue;
       }
       out.push(`<div class="card act ${m === W.moves[0] && m.by && m.by - Date.now() / 1000 <= 86400 ? 'now' : 'soon'}">
-        <div class="t">${esc(dayLabel(m.day))} · ${esc(addWindow(m))}: add ${esc(p.name)}, ${m.drop ? 'drop ' + esc(P(m.drop).name) : 'into the open spot'}</div>
+        <div class="t">${esc(moveWhen(m))}: add ${esc(p.name)} for ${esc(dayLabel(m.day))}, ${m.drop ? 'drop ' + esc(P(m.drop).name) : 'into the open spot'}</div>
         <div class="d">${signed(m.gain)} points ${m.until && m.until < W.days[W.days.length - 1] ? `while he holds the spot, through ${esc(dayLabel(m.until))}` : "over the rest of the week's lineups"}${m.ros_cost >= 1 ? `, less ${n0(m.ros_cost)} of rest-of-season value given up` : ''}${m.spot ? ' · streaming spot' : ''}${m.drop && Math.abs(m.season || 0) >= 1 ? ` · season ${signed(m.season)} vs ${esc(P(m.drop).name)} (not counted)` : ''}${linesNote(p, [m.day])}.</div>
         ${m.when ? `<div class="why"><b>When:</b> ${esc(m.when.why)}</div>` : ''}
         <div class="who">${pill(m.id, 'add')}${m.drop ? pill(m.drop, 'drop') : ''}</div></div>`);
@@ -908,23 +941,20 @@ function viewWeek() {
   const spots = [...(W.spot || []).map(id => esc(P(id).name)), ...(W.open ? ['an empty roster spot'] : [])];
   out.push(`<p class="small muted"><b>Streaming spots${spots.length ? ': ' + spots.join(', ') : ''}.</b> Your two lowest-valued healthy players' roster spots go to a new
     free agent when one adds most to the rest of the week's lineups, each add dropping whichever of the two costs the week less (a move that loses points this week waits). Streams never drop a player you keep; season-long adds are a separate list.
-    Replayed on this season's real days (weeks 2-6, every team's roster, Nov 30), two spots beat one by about 16 points a week.
-    Adds are a weekly pool: one for each day of the matchup week (7 in a 7-day week), to use on any days, several on one day if you like.
-    An add counts from the next day whose first game has not tipped off (ESPN locks rosters at the day's first game), so each add above has
-    to be made before that day's first tip, and it comes out of the pool of the week it counts in (one made after Sunday's first tip uses
-    next week's). The plan is searched over the whole week: each day a streaming spot is kept or handed to one of that day's best free
-    agents, so a one-game pickup can make way for the next day's, and a player back from IR is timed and given whichever spot costs the
-    week least. Every add has to gain 5 points or more, and the plan stays within the week's adds. Each add says when:
-    right after the previous day's first tip (it then counts from its day, and the player dropped keeps that night's game), or, when a starter on
-    that day's teams is in doubt and a free agent behind him could top the pick, in the hour before the day's first tip, once the calls are in.
-    A pick who beats the next option by 5+ points, or is their best stream too, goes early anyway. Only the next add (counting from today or
-    tomorrow) gets a window: injury news for later days changes too fast, so theirs are set the day before. Re-planned on every refresh.
+    Replayed on this season's real days (weeks 2-9, every team's roster), two spots beat one by about 28 points a week.
+    Adds are a weekly pool: one for each day of the week with games, to use on any days, several on one day if you like.
+    The plan is searched over the whole week, IR included: a player tagged Out goes to a free IR slot, one off his Out tag comes back into an open spot
+    or for whichever streaming spot costs the week least, and no add is planned while ESPN would refuse it. Every add has to gain 5 points or more.
+    <b>When.</b> A pick clear of the next option by 2+ points goes in right after the last game day's first tip (whoever you drop keeps that night's game).
+    A close one waits for the hour before the day's own first tip, or, with an add to spare, goes in early and gets a second look then: over this season's 52 game
+    days the late pick scored 25.9 and the early one 23.2, though a rival had taken the evening's favourite on 29 of them. Only moves counting from today or tomorrow are firm; later ones are provisional
+    and set the day before. Re-planned on every refresh.
     ${linesBlend() ? `A game with DraftKings player lines (posted the evening before) counts ${Math.round(100 * linesBlend())}% the lines' number, rebuilt into this league's scoring, and ${Math.round(100 * (1 - linesBlend()))}% the HQ's own, in picking streams only (posted so far: ${esc(linesPosted())} games).` : ''}</p>`);
 
   const V = weekLineups(W);
   out.push(`<h2>Day by day: ${V.mine ? 'your roster as it is' : 'with the suggested adds'}</h2>${luToggle(W)}`);
   for (const day of V.lineups) {
-    const moves = day.moves.map(m => `<div class="small"><b>${m.when ? esc(cap(addWindow(m))) : 'Before ' + esc(day.first_tip ? timeLabel(day.first_tip) : 'the first game')}:</b> add ${esc(P(m.id).name)}${
+    const moves = day.moves.map(m => `<div class="small"><b>${esc(moveWhen(m))}:</b> add ${esc(P(m.id).name)}${
       m.kind === 'stash' ? ' and move him to IR' + (m.drop ? `, dropping ${esc(P(m.drop).name)}` : '') : m.drop ? ', drop ' + esc(P(m.drop).name) : ' into the open spot'}</div>`).join('');
     const filled = day.slots.filter(r => r[1]);
     const empty = day.slots.length - filled.length;
@@ -940,7 +970,7 @@ function viewWeek() {
     }).join('');
     const idle = day.idle.map(id => esc(P(id).name)).join(', ');
     out.push(`<h2>${esc(dayLabel(day.date))} <span class="sub">${day.bench.length ? `${day.games - day.bench.length} of ${day.games} games can start` : plural(day.games, 'game')} · ${n0(day.points)} expected points${day.date === d.calendar.today ? ' · today' : ''}</span></h2>
-      ${moves}<div class="rows">${rows}${bench}</div>
+      ${V.mine ? '' : irMoves(W, day.date)}${moves}<div class="rows">${rows}${bench}</div>
       <p class="small muted">${empty ? `${plural(empty, 'slot')} empty (no one eligible). ` : ''}${day.crunch >= 1 ? `Full slots cost about ${n0(day.crunch)} points. ` : ''}${idle ? 'No game: ' + idle.replace(/\.?$/, '.') : ''}</p>`);
   }
   out.push(`<p class="small muted">Each day's lineup is the best on expected points with ${V.mine ? 'your roster as it is now' : 'the roster you will have that day, adds included'}.
@@ -1285,7 +1315,7 @@ function viewValues() {
     ${lineupTotals(entries)}
     <p class="small muted"><b>ROS</b>: projected points per game for the rest of the season. <b>wk starts</b>: expected starts in your lineup over
     the rest of this matchup week, out of his games left. <b>Starts</b>: expected starts from here to the end of the season if you hold this roster;
-    only starters score, so this is his games less the ones he would sit on your bench. Players in IR count from their projected return, in place of the lowest-valued player when the roster is full.
+    only starters score, so this is his games less the ones he would sit on your bench. Players in IR count from their projected return; when the roster is full, a teammate still Out goes to IR for them, else the lowest-valued player is dropped.
     <b>Value</b>: points above a waiver pickup over the rest of the season, playoff weeks counting 1.5×.
     Lowest value first: ${drops}.</p>`;
 }
@@ -1439,7 +1469,7 @@ function waiverList() {
       Only free agents you can add right away are listed. ${UPSIDE_NOTE}
       ${linesBlend() ? `<span class="muted">A game with DraftKings player lines counts ${Math.round(100 * linesBlend())}% the lines' number, rebuilt into this league's scoring, and ${Math.round(100 * (1 - linesBlend()))}% the HQ's own
       (on this season's games the lines forecast free agents' games better and picked better streams). Lines post the evening before a game and move until tip-off; posted so far: ${esc(linesPosted())} games.</span>` : ''}</p>
-      ${st.when ? `<div class="card act ${st.when.wait ? 'soon' : 'now'}"><div class="why"><b>When${st.when.from && st.when.from > Date.now() / 1000 ? ' (' + esc(whenLabel(st.when.from)) + ' – ' + esc(whenLabel(st.when.by)) + ')' : st.when.by ? ' (by ' + esc(whenLabel(st.when.by)) + ')' : ''}:</b> ${esc(st.when.why)}</div></div>` : ''}
+      ${streamCall(st)}
       <div class="rows">${list.map(r => { const p = P(r.id); return row(p, [['games', r.games], ['starts', n1(r.starts), '', true], ['+pts', signed(r.gain), r.gain > 0 ? 'pos' : 'neg'], ['season', r.drop ? signed(r.season || 0) : '–', '', true]],
         { meta: meta(p) + (r.drop ? ' · drop ' + esc(P(r.drop).name) : ' · into the open spot') + ` · ceiling ${n0(p.ros.ceiling)}` + linesNote(p, st.days) }); }).join('') || `<div class="empty">${d.waivers.all_on_waivers ? 'Nobody can be added outright until waivers clear.' : 'No pickup improves this week.'}</div>`}</div>
       ${hunchList()}`;
@@ -1504,7 +1534,7 @@ function weekTable() {
     return `<tr class="${Number(tid) === me() ? 'mine' : ''}"><td><b>${esc(t.abbrev)}</b> <span class="muted small">${esc(t.name)}</span></td>${cells}</tr>`;
   }).join('');
   return `<div class="panel"><h3>Week by week</h3><p class="cap">Each team's projected points and expected starts (games that fit its lineup) per matchup week,
-    rosters as they are today with no more moves, except players in IR activated on their projected return in place of the team's lowest-valued player (a full roster has to drop someone). This week adds the points scored so far and the starts already made.
+    rosters as they are today with no more moves, except players in IR activated on their projected return, into an open spot or in place of a teammate still Out (who goes to IR), else of the team's lowest-valued player. This week adds the points scored so far and the starts already made.
     Outlined: the team you play that week. Hover a cell for games and points a start.</p>
     <div class="scroll-x"><table class="tbl wk-tbl"><thead><tr><th>Team</th>${heads}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
@@ -1524,10 +1554,10 @@ function viewLeague() {
     return `<tr class="${t.team === me() ? 'mine' : ''}"><td class="muted">${esc(whenLabel(t.at))}</td><td><b>${esc(abbr(t.team))}</b> ${what.join('; ')}</td></tr>`;
   }).join('');
   const strength = standingsRows();
-  return `${weekTable()}${strength.length ? `<div class="panel"><h3>Roster strength from here</h3><p class="cap">How many points a week each team should score from here if nobody makes another move (its best lineup every day, injuries counted, players in IR from their projected return, each in place of the lowest-valued player): the Proj/wk column. Hover a bar for its record and points scored so far.</p>
+  return `${weekTable()}${strength.length ? `<div class="panel"><h3>Roster strength from here</h3><p class="cap">How many points a week each team should score from here if nobody makes another move (its best lineup every day, injuries counted, players in IR from their projected return, a teammate still Out making way before anyone is dropped): the Proj/wk column. Hover a bar for its record and points scored so far.</p>
     ${Charts.hbars(strength, { labelWidth: 130 })}</div>` : ''}
     <h2>Standings</h2><div class="card scroll-x"><table class="tbl"><thead><tr><th>#</th><th>Team</th><th class="r">W-L</th><th class="r" title="Points for: fantasy points this team has scored this season">Scored</th><th class="r" title="Points against: fantasy points scored against this team">Allowed</th><th class="r" title="Points a week from each roster's best daily lineups over the rest of the season, as it stands">Proj/wk</th><th class="r">Waiver</th></tr></thead><tbody>${standings}</tbody></table></div>
-    <p class="small muted"><b>Proj/wk</b>: points a week each roster's starters should score over the rest of the season if it is held as is (players in IR activated on their return, in place of the lowest-valued player).</p>
+    <p class="small muted"><b>Proj/wk</b>: points a week each roster's starters should score over the rest of the season if it is held as is (players in IR activated on their return; a teammate still Out makes way before anyone is dropped).</p>
     ${games ? `<h2>This week</h2><div class="card scroll-x"><table class="tbl"><tbody>${games}</tbody></table></div>` : ''}
     <h2>Recent moves <span class="sub">last four days</span></h2><div class="card scroll-x">${tx ? `<table class="tbl"><tbody>${tx}</tbody></table>` : '<div class="muted">No adds, drops or trades yet.</div>'}</div>
     <p class="small muted" style="margin-top:20px">Values start from the draft board (${esc(d.model.priors_from || '?')}) and move toward each player's actual scoring as games come in. Refreshed every 20 minutes from ESPN.

@@ -85,7 +85,7 @@ def section(title):
 
 section("TO-DOS (the Today tab)")
 for a in d["actions"]:
-    print("\n  [%s] %s" % (a["urgency"], a["title"]))
+    print("\n  [%s%s] %s" % (a["urgency"], ": " + a["when"] if a.get("when") else "", a["title"]))
     if a.get("why"):
         print("    why: " + a["why"])
     for key, label in (("player", "add/subject"), ("other", "activate"), ("drop", "drop")):
@@ -115,10 +115,15 @@ for kind in ("streams", "hunches"):
         if s.get("drop"):
             context(s["drop"], "drop")
 
-section("WEEK PLAN MOVES")
-for m in d["plan"]["moves"]:
-    print("\n  %s %s: %s" % (m.get("day"), m["kind"], name(m["id"])) + (" for " + name(m["drop"]) if m.get("drop") else ""))
-    context(m["id"], "add")
+section("WEEK PLAN MOVES, IN ORDER (each with its window)")
+for t in d["plan"].get("timeline") or []:
+    print("\n  [%s%s] %s %s%s, counts from %s%s" % (
+        t["label"], ", provisional" if t["provisional"] else "", t["kind"], name(t["id"]), " for " + name(t["drop"]) if t.get("drop") else "",
+        t["day"], " (%+.0f week)" % t["gain"] if t.get("gain") is not None else ""))
+    print("    " + t["why"])
+    context(t["id"], t["kind"])
+if d["plan"].get("stash_cost") is not None:
+    print("\n  the IR stash costs this week %.0f points" % d["plan"]["stash_cost"])
 
 section("TRADE IDEAS (top 2)")
 for t in d["trades"]["list"][:2]:
